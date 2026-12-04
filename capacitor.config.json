@@ -1,0 +1,9 @@
+{
+  "appId": "com.ardyproject.arfpsshooterz",
+  "appName": "Ar FPS Shooterz",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true
+  }
+}

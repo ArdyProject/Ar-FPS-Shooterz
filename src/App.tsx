@@ -1,0 +1,1212 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RotateCw } from 'lucide-react';
+import {
+  PRIMARY_WEAPON_IDS,
+  WEAPON_SPECS,
+  type ClientMessage,
+  type KillFeedItem,
+  type MapId,
+  type NetworkInfo,
+  type PlayerState,
+  type PrimaryWeaponId,
+  type RoomState,
+  type RoomSummary,
+  type ServerMessage,
+  type TeamId,
+  type WeaponId
+} from './shared/types';
+import {
+  MAP_BOUNDS,
+  getMapDef,
+  intersectRayBox,
+  raycastMapDistance,
+  resolvePlayerCollisions
+} from './shared/mapData';
+import { NetworkEntryScreen } from './components/NetworkEntryScreen';
+import { RoomLobby } from './components/RoomLobby';
+import { GameHud } from './components/GameHud';
+import { HudSettingsModal } from './components/HudSettingsModal';
+import { StartupLoadingScreen } from './components/StartupLoadingScreen';
+import { DevInfoModal, SKIP_DEV_POPUP_KEY } from './components/DevInfoModal';
+import { CustomAssetsModal } from './components/CustomAssetsModal';
+import { initCustomAssetsStore } from './game/customAssetsStore';
+import { FpsCanvas, type LocalHudSnapshot, type TouchInputState } from './game/FpsCanvas';
+import { loadHudLayout, type HudLayoutConfig } from './game/hudLayout';
+import { useWakeLock } from './game/wakeLock';
+import { soundEngine } from './game/audio';
+
+function deriveWsUrl(httpBase: string): string {
+  if (!httpBase) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+  const clean = httpBase.replace(/\/+$/, '');
+  if (clean.startsWith('https://')) return clean.replace('https://', 'wss://') + '/ws';
+  if (clean.startsWith('http://')) return clean.replace('http://', 'ws://') + '/ws';
+  if (clean.startsWith('ws://') || clean.startsWith('wss://')) return `${clean}/ws`;
+  return `ws://${clean}/ws`;
+}
+
+function buildOfflineBots(
+  count: number,
+  mapId: MapId,
+  humanTeam: TeamId
+): PlayerState[] {
+  const mapDef = getMapDef(mapId);
+  const bots: PlayerState[] = [];
+  const enemyTeam: TeamId = humanTeam === 'left' ? 'right' : 'left';
+  let leftIdx = humanTeam === 'left' ? 1 : 0;
+  let rightIdx = humanTeam === 'right' ? 1 : 0;
+
+  for (let i = 0; i < count; i++) {
+    // First bot always goes to enemy team so solo players have an opponent immediately
+    const team: TeamId = i === 0 ? enemyTeam : i % 2 === 1 ? humanTeam : enemyTeam;
+    const idx = team === 'left' ? leftIdx++ : rightIdx++;
+    const sp = mapDef.spawns[team][idx % mapDef.spawns[team].length];
+    const wep = PRIMARY_WEAPON_IDS[i % PRIMARY_WEAPON_IDS.length];
+    bots.push({
+      id: `BOT_${i + 1}`,
+      name: `Bot ${team === 'left' ? 'Alpha' : 'Bravo'} ${i + 1}`,
+      team,
+      ready: true,
+      isHost: false,
+      isBot: true,
+      primaryWeapon: wep,
+      nextPrimaryWeapon: wep,
+      activeSlot: 1,
+      kills: 0,
+      deaths: 0,
+      health: 100,
+      alive: true,
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      yaw: sp.yaw,
+      pitch: 0,
+      isMoving: false,
+      isSprinting: false,
+      isCrouching: false,
+      respawnAt: null
+    });
+  }
+  return bots;
+}
+
+export default function App() {
+  const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('mb_server_url') || '');
+  const [connected, setConnected] = useState(false);
+  const [localId, setLocalId] = useState('OFFLINE_LOCAL');
+  const [offlineMode, setOfflineMode] = useState(false);
+  const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [killFeed, setKillFeed] = useState<KillFeedItem[]>([]);
+  const [scoreboardOpen, setScoreboardOpen] = useState(false);
+  const [loadoutOpen, setLoadoutOpen] = useState(false);
+  const [hudSettingsOpen, setHudSettingsOpen] = useState(false);
+  const [startupLoading, setStartupLoading] = useState(true);
+  const [devInfoOpen, setDevInfoOpen] = useState(false);
+  const [customAssetsOpen, setCustomAssetsOpen] = useState(false);
+  const [assetVersion, setAssetVersion] = useState(0);
+  const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(() => loadHudLayout());
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth && window.innerWidth < 768 : false
+  );
+  const [dismissPortrait, setDismissPortrait] = useState(false);
+
+  // Keep screen awake whenever player is in a lobby or match
+  const wakeLock = useWakeLock(room !== null);
+
+  const [hud, setHud] = useState<LocalHudSnapshot>({
+    ammo: 32,
+    magSize: 32,
+    isReloading: false,
+    isAds: false,
+    activeSlot: 1,
+    primaryWeapon: 'smg',
+    nextPrimaryWeapon: 'smg',
+    health: 100,
+    alive: true,
+    respawnInSec: 0,
+    pointerLocked: false,
+    hitmarker: 'none',
+    rangeWarning: null,
+    damageFlash: 0,
+    fps: 60
+  });
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const localIdRef = useRef<string>('OFFLINE_LOCAL');
+  const prevRoomStatusRef = useRef<string>('none');
+  const firstBloodAnnouncedRef = useRef<boolean>(false);
+  const botLastFireRef = useRef<Record<string, number>>({});
+
+  const remoteShotRef = useRef<
+    Array<{
+      shooterId: string;
+      weapon: WeaponId;
+      origin: [number, number, number];
+      hits: Array<{ endPoint: [number, number, number]; hitPlayerId?: string; headshot?: boolean; outOfRange?: boolean }>;
+    }>
+  >([]);
+  const localHitConfirmRef = useRef<'none' | 'body' | 'head'>('none');
+  const localRangeWarningRef = useRef<string | null>(null);
+  const localDamageFlashRef = useRef<number>(0);
+
+  const touchInputRef = useRef<TouchInputState>({
+    moveX: 0,
+    moveY: 0,
+    lookDeltaX: 0,
+    lookDeltaY: 0,
+    firing: false,
+    ads: false,
+    jump: false,
+    crouch: false,
+    sprint: false,
+    reload: false
+  });
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth && window.innerWidth < 768);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const fetchNetworkInfo = useCallback((base: string) => {
+    const apiBase = base ? base.replace(/\/+$/, '') : '';
+    fetch(`${apiBase}/api/network-info`)
+      .then((r) => r.json())
+      .then((data: NetworkInfo) => setNetworkInfo(data))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    void initCustomAssetsStore().then(() => setAssetVersion((v) => v + 1));
+  }, []);
+
+  useEffect(() => {
+    fetchNetworkInfo(serverUrl);
+  }, [serverUrl, fetchNetworkInfo]);
+
+  // Helper to apply damage & handle kills/rounds in Offline Mode
+  const applyOfflineShot = useCallback(
+    (
+      prev: RoomState,
+      shooterId: string,
+      slot: 1 | 2,
+      origin: [number, number, number],
+      rays: Array<[number, number, number]>
+    ): { nextRoom: RoomState; newKills: KillFeedItem[] } => {
+      if (prev.status !== 'playing' || prev.roundPhase !== 'fighting') {
+        return { nextRoom: prev, newKills: [] };
+      }
+      const shooter = prev.players.find((p) => p.id === shooterId);
+      if (!shooter || !shooter.alive) return { nextRoom: prev, newKills: [] };
+
+      const weaponId: WeaponId = slot === 2 ? 'kukri' : shooter.primaryWeapon;
+      const spec = WEAPON_SPECS[weaponId];
+      const mapId = prev.settings.mapId;
+      const victimDamage = new Map<string, { total: number; headshot: boolean }>();
+      const hits: Array<{
+        endPoint: [number, number, number];
+        hitPlayerId?: string;
+        headshot?: boolean;
+        outOfRange?: boolean;
+      }> = [];
+
+      let sawOutOfRange = false;
+
+      for (const ray of rays.slice(0, spec.pellets)) {
+        const len = Math.hypot(ray[0], ray[1], ray[2]) || 1;
+        const dx = ray[0] / len;
+        const dy = ray[1] / len;
+        const dz = ray[2] / len;
+
+        const wallFull = raycastMapDistance(origin[0], origin[1], origin[2], dx, dy, dz, 140, mapId);
+        let bestT = wallFull;
+        let hitVictim: PlayerState | null = null;
+        let isHeadshot = false;
+
+        for (const target of prev.players) {
+          if (target.id === shooter.id || target.team === shooter.team || !target.alive) continue;
+          const bodyTop = target.y + (target.isCrouching ? 1.25 : 1.72);
+          const headBottom = bodyTop - 0.36;
+          const halfW = 0.38;
+          const t = intersectRayBox(
+            origin[0],
+            origin[1],
+            origin[2],
+            dx,
+            dy,
+            dz,
+            target.x - halfW,
+            target.y,
+            target.z - halfW,
+            target.x + halfW,
+            bodyTop,
+            target.z + halfW
+          );
+          if (t < bestT) {
+            bestT = t;
+            hitVictim = target;
+            isHeadshot = origin[1] + dy * t >= headBottom;
+          }
+        }
+
+        if (hitVictim && bestT > spec.range) {
+          sawOutOfRange = true;
+          const clamped = Math.min(wallFull, spec.range);
+          hits.push({
+            endPoint: [origin[0] + dx * clamped, origin[1] + dy * clamped, origin[2] + dz * clamped],
+            outOfRange: true
+          });
+          continue;
+        }
+
+        const finalDist = Math.min(bestT, spec.range);
+        const endPoint: [number, number, number] = [
+          origin[0] + dx * finalDist,
+          origin[1] + dy * finalDist,
+          origin[2] + dz * finalDist
+        ];
+
+        if (hitVictim) {
+          let mult = isHeadshot ? spec.headshotMult : 1;
+          if (finalDist > spec.effectiveRange && spec.range > spec.effectiveRange) {
+            const ratio = (finalDist - spec.effectiveRange) / (spec.range - spec.effectiveRange);
+            mult *= Math.max(0.35, 1 - ratio * 0.65);
+          }
+          const dmg = Math.max(1, Math.round(spec.damage * mult));
+          const cur = victimDamage.get(hitVictim.id) || { total: 0, headshot: false };
+          victimDamage.set(hitVictim.id, { total: cur.total + dmg, headshot: cur.headshot || isHeadshot });
+          hits.push({ endPoint, hitPlayerId: hitVictim.id, headshot: isHeadshot });
+        } else {
+          hits.push({ endPoint });
+        }
+      }
+
+      if (shooterId === localIdRef.current) {
+        if (victimDamage.size > 0) {
+          const hs = Array.from(victimDamage.values()).some((v) => v.headshot);
+          localHitConfirmRef.current = hs ? 'head' : 'body';
+          soundEngine.playHitmarker(hs);
+        } else if (sawOutOfRange) {
+          localRangeWarningRef.current = `${spec.shortName} di luar jarak efektif (${spec.range}m)`;
+        }
+      } else {
+        remoteShotRef.current.push({ shooterId, weapon: weaponId, origin, hits });
+      }
+
+      if (victimDamage.size === 0) return { nextRoom: prev, newKills: [] };
+
+      const now = Date.now();
+      let players = prev.players.map((p) => ({ ...p }));
+      const teamScores = { ...prev.teamScores };
+      const roundScores = { ...prev.roundScores };
+      const newKills: KillFeedItem[] = [];
+
+      const shooterRef = players.find((p) => p.id === shooterId)!;
+
+      for (const [vid, info] of victimDamage.entries()) {
+        const victim = players.find((p) => p.id === vid);
+        if (!victim || !victim.alive) continue;
+        victim.health = Math.max(0, victim.health - info.total);
+
+        if (vid === localIdRef.current) {
+          localDamageFlashRef.current = 0.8;
+          soundEngine.playDamageTaken();
+        }
+
+        if (victim.health <= 0) {
+          victim.alive = false;
+          victim.deaths += 1;
+          victim.respawnAt = prev.settings.gameMode === 'deathmatch' ? now + 3500 : null;
+          shooterRef.kills += 1;
+          teamScores[shooterRef.team] += 1;
+
+          if (shooterId === localIdRef.current) {
+            soundEngine.playKillConfirm();
+            if (info.headshot) soundEngine.announceVoice('Headshot');
+          }
+
+          newKills.push({
+            id: `${now}_${vid}`,
+            killerId: shooterRef.id,
+            killerName: shooterRef.name,
+            killerTeam: shooterRef.team,
+            victimId: victim.id,
+            victimName: victim.name,
+            victimTeam: victim.team,
+            weapon: weaponId,
+            headshot: info.headshot,
+            timestamp: now
+          });
+        }
+      }
+
+      let status: RoomState['status'] = prev.status;
+      let winner: RoomState['winner'] = prev.winner;
+      let winReason: RoomState['winReason'] = prev.winReason;
+      let roundPhase: RoomState['roundPhase'] = prev.roundPhase;
+      let nextRoundAt: RoomState['nextRoundAt'] = prev.nextRoundAt;
+      let lastRoundWinner: RoomState['lastRoundWinner'] = prev.lastRoundWinner;
+
+      if (prev.settings.gameMode === 'deathmatch') {
+        if (teamScores[shooterRef.team] >= prev.settings.killLimit) {
+          status = 'ended';
+          winner = shooterRef.team;
+          winReason = 'kill_limit';
+          soundEngine.announceVoice(winner === 'left' ? 'Alpha team victory' : 'Bravo team victory');
+        }
+      } else if (newKills.length > 0) {
+        const leftTeam = players.filter((p) => p.team === 'left');
+        const rightTeam = players.filter((p) => p.team === 'right');
+        const leftAlive = leftTeam.filter((p) => p.alive).length;
+        const rightAlive = rightTeam.filter((p) => p.alive).length;
+
+        if (leftTeam.length > 0 && leftAlive === 0) {
+          roundScores.right += 1;
+          roundPhase = 'round_intermission';
+          lastRoundWinner = 'right';
+          nextRoundAt = now + 3000;
+          soundEngine.announceVoice('Round over. Bravo wins');
+        } else if (rightTeam.length > 0 && rightAlive === 0) {
+          roundScores.left += 1;
+          roundPhase = 'round_intermission';
+          lastRoundWinner = 'left';
+          nextRoundAt = now + 3000;
+          soundEngine.announceVoice('Round over. Alpha wins');
+        }
+      }
+
+      return {
+        nextRoom: {
+          ...prev,
+          players,
+          teamScores,
+          roundScores,
+          roundPhase,
+          nextRoundAt,
+          lastRoundWinner,
+          status,
+          winner,
+          winReason
+        },
+        newKills
+      };
+    },
+    []
+  );
+
+  // Offline AI Bot movement, shooting, respawn & 3-second Elimination round timer
+  useEffect(() => {
+    if (!offlineMode || !room || room.status !== 'playing') return;
+
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      const pendingShots: Array<{
+        botId: string;
+        origin: [number, number, number];
+        ray: [number, number, number];
+      }> = [];
+
+      setRoom((prev) => {
+        if (!prev || prev.status !== 'playing') return prev;
+        const mapId = prev.settings.mapId;
+        const mapDef = getMapDef(mapId);
+
+        // Elimination 3-second intermission transition
+        if (prev.settings.gameMode === 'elimination' && prev.roundPhase === 'round_intermission') {
+          if (prev.nextRoundAt && now >= prev.nextRoundAt) {
+            if (prev.currentRound >= prev.settings.roundLimit) {
+              const { left, right } = prev.roundScores;
+              const winner: TeamId | 'draw' =
+                left > right ? 'left' : right > left ? 'right' : 'draw';
+              return { ...prev, status: 'ended', winner, winReason: 'round_limit' };
+            }
+            let lIdx = 0;
+            let rIdx = 0;
+            const respawnedPlayers = prev.players.map((p) => {
+              const idx = p.team === 'left' ? lIdx++ : rIdx++;
+              const sp = mapDef.spawns[p.team][idx % mapDef.spawns[p.team].length];
+              return {
+                ...p,
+                alive: true,
+                health: 100,
+                respawnAt: null,
+                primaryWeapon: p.nextPrimaryWeapon,
+                activeSlot: 1 as 1 | 2,
+                x: sp.x,
+                y: sp.y,
+                z: sp.z,
+                yaw: sp.yaw,
+                pitch: 0,
+                isMoving: false
+              };
+            });
+            soundEngine.announceVoice(`Round ${prev.currentRound + 1}`);
+            return {
+              ...prev,
+              currentRound: prev.currentRound + 1,
+              roundPhase: 'fighting',
+              nextRoundAt: null,
+              lastRoundWinner: null,
+              matchEndAt: now + prev.settings.timeLimitSec * 1000,
+              players: respawnedPlayers
+            };
+          }
+          return prev;
+        }
+
+        // Deathmatch time limit check
+        if (prev.matchEndAt && now >= prev.matchEndAt) {
+          if (prev.settings.gameMode === 'elimination') {
+            const leftAlive = prev.players.filter((p) => p.team === 'left' && p.alive).length;
+            const rightAlive = prev.players.filter((p) => p.team === 'right' && p.alive).length;
+            const rWin: TeamId | 'draw' =
+              leftAlive > rightAlive ? 'left' : rightAlive > leftAlive ? 'right' : 'draw';
+            const nextRS = { ...prev.roundScores };
+            if (rWin === 'left' || rWin === 'right') nextRS[rWin] += 1;
+            return {
+              ...prev,
+              roundScores: nextRS,
+              roundPhase: 'round_intermission',
+              lastRoundWinner: rWin,
+              nextRoundAt: now + 3000
+            };
+          }
+          const winner =
+            prev.teamScores.left > prev.teamScores.right
+              ? 'left'
+              : prev.teamScores.right > prev.teamScores.left
+                ? 'right'
+                : 'draw';
+          return { ...prev, status: 'ended', winner, winReason: 'time_up' };
+        }
+
+        // Deathmatch Respawns + Bot AI Tick
+        let nextPlayers = prev.players.map((p) => {
+          if (!p.alive && prev.settings.gameMode === 'deathmatch' && p.respawnAt && now >= p.respawnAt) {
+            const sp = mapDef.spawns[p.team][Math.floor(Math.random() * mapDef.spawns[p.team].length)];
+            return {
+              ...p,
+              alive: true,
+              health: 100,
+              respawnAt: null,
+              primaryWeapon: p.nextPrimaryWeapon,
+              activeSlot: 1 as 1 | 2,
+              x: sp.x,
+              y: sp.y,
+              z: sp.z,
+              yaw: sp.yaw,
+              pitch: 0
+            };
+          }
+          return { ...p };
+        });
+
+        for (const bot of nextPlayers) {
+          if (!bot.isBot || !bot.alive) continue;
+          const enemies = nextPlayers.filter((e) => e.team !== bot.team && e.alive);
+          if (enemies.length === 0) {
+            bot.isMoving = false;
+            continue;
+          }
+
+          let nearest = enemies[0];
+          let minDist = Infinity;
+          for (const e of enemies) {
+            const d = Math.hypot(e.x - bot.x, e.z - bot.z);
+            if (d < minDist) {
+              minDist = d;
+              nearest = e;
+            }
+          }
+
+          const toEnemyX = nearest.x - bot.x;
+          const toEnemyZ = nearest.z - bot.z;
+          const dist = Math.hypot(toEnemyX, toEnemyZ) || 1;
+          const nx = toEnemyX / dist;
+          const nz = toEnemyZ / dist;
+
+          // Move toward enemy or strafe if close
+          const desiredYaw = Math.atan2(-nx, -nz);
+          bot.yaw = desiredYaw;
+
+          const moveSpeed = 0.36; // per 120ms tick (~3m/s)
+          const strafeSign = (Number(bot.id.replace('BOT_', '')) % 2 === 0 ? 1 : -1) * Math.sin(now * 0.002);
+          const stepX =
+            dist > 5.5 ? nx * moveSpeed + -nz * strafeSign * 0.14 : -nz * strafeSign * moveSpeed;
+          const stepZ =
+            dist > 5.5 ? nz * moveSpeed + nx * strafeSign * 0.14 : nx * strafeSign * moveSpeed;
+
+          const resolved = resolvePlayerCollisions(bot.x + stepX, bot.z + stepZ, mapId);
+          // If blocked by wall, slide orthogonally toward center
+          if (Math.hypot(resolved.x - bot.x, resolved.z - bot.z) < 0.05) {
+            const alt = resolvePlayerCollisions(
+              bot.x + (-nz * 0.45),
+              bot.z + (nx * 0.45),
+              mapId
+            );
+            bot.x = alt.x;
+            bot.z = alt.z;
+          } else {
+            bot.x = resolved.x;
+            bot.z = resolved.z;
+          }
+          bot.isMoving = true;
+
+          // Line of sight check & Bot firing
+          const eyeOrigin: [number, number, number] = [bot.x, bot.y + MAP_BOUNDS.eyeHeight, bot.z];
+          const wallDist = raycastMapDistance(eyeOrigin[0], eyeOrigin[1], eyeOrigin[2], nx, 0, nz, dist, mapId);
+          const spec = WEAPON_SPECS[bot.primaryWeapon];
+          const lastFire = botLastFireRef.current[bot.id] || 0;
+          if (wallDist >= dist - 0.8 && dist <= spec.range && now - lastFire >= Math.max(700, spec.fireRateMs * 3.2)) {
+            botLastFireRef.current[bot.id] = now;
+            const inaccuracy = 0.095;
+            const rdx = nx + (Math.random() - 0.5) * inaccuracy;
+            const rdy = (Math.random() - 0.5) * 0.06;
+            const rdz = nz + (Math.random() - 0.5) * inaccuracy;
+            pendingShots.push({ botId: bot.id, origin: eyeOrigin, ray: [rdx, rdy, rdz] });
+          }
+        }
+
+        let currentRoom: RoomState = { ...prev, players: nextPlayers };
+        const collectedKills: KillFeedItem[] = [];
+        for (const shot of pendingShots) {
+          const res = applyOfflineShot(currentRoom, shot.botId, 1, shot.origin, [shot.ray]);
+          currentRoom = res.nextRoom;
+          collectedKills.push(...res.newKills);
+        }
+        if (collectedKills.length > 0) {
+          setKillFeed((kf) => [...collectedKills, ...kf].slice(0, 6));
+        }
+
+        return currentRoom;
+      });
+    }, 120);
+
+    return () => window.clearInterval(id);
+  }, [offlineMode, room?.status, applyOfflineShot]);
+
+  const sendMsg = useCallback(
+    (msg: ClientMessage) => {
+      if (offlineMode) {
+        if (msg.type === 'player_fire') {
+          setRoom((prev) => {
+            if (!prev) return prev;
+            const res = applyOfflineShot(prev, localIdRef.current, msg.slot, msg.origin, msg.rays);
+            if (res.newKills.length > 0) {
+              setKillFeed((kf) => [...res.newKills, ...kf].slice(0, 6));
+            }
+            return res.nextRoom;
+          });
+          return;
+        }
+
+        setRoom((prev) => {
+          if (!prev) return prev;
+          const me = prev.players.find((p) => p.id === localIdRef.current);
+          if (!me) return prev;
+          switch (msg.type) {
+            case 'switch_team': {
+              const nextPlayers = prev.players.map((p) =>
+                p.id === me.id ? { ...p, team: msg.team } : p
+              );
+              return {
+                ...prev,
+                players: nextPlayers
+              };
+            }
+            case 'toggle_ready':
+              return {
+                ...prev,
+                players: prev.players.map((p) => (p.id === me.id ? { ...p, ready: !p.ready } : p))
+              };
+            case 'update_settings': {
+              const botCount = prev.settings.botCount;
+              const bots = buildOfflineBots(botCount, msg.mapId, me.team);
+              return {
+                ...prev,
+                settings: {
+                  gameMode: msg.gameMode,
+                  mapId: msg.mapId,
+                  killLimit: msg.killLimit,
+                  roundLimit: msg.roundLimit,
+                  timeLimitSec: msg.timeLimitSec,
+                  botCount
+                },
+                players: [me, ...bots]
+              };
+            }
+            case 'select_primary_weapon':
+              return {
+                ...prev,
+                players: prev.players.map((p) =>
+                  p.id === me.id
+                    ? prev.status === 'lobby'
+                      ? { ...p, primaryWeapon: msg.weapon, nextPrimaryWeapon: msg.weapon }
+                      : { ...p, nextPrimaryWeapon: msg.weapon }
+                    : p
+                )
+              };
+            case 'switch_slot':
+              return {
+                ...prev,
+                players: prev.players.map((p) => (p.id === me.id ? { ...p, activeSlot: msg.slot } : p))
+              };
+            case 'player_move':
+              return {
+                ...prev,
+                players: prev.players.map((p) =>
+                  p.id === me.id
+                    ? {
+                        ...p,
+                        x: msg.x,
+                        y: msg.y,
+                        z: msg.z,
+                        yaw: msg.yaw,
+                        pitch: msg.pitch,
+                        isMoving: msg.isMoving,
+                        isSprinting: msg.isSprinting,
+                        isCrouching: msg.isCrouching
+                      }
+                    : p
+                )
+              };
+            case 'start_match': {
+              const mapDef = getMapDef(prev.settings.mapId);
+              soundEngine.startMusic('combat');
+              soundEngine.announceVoice(
+                prev.settings.gameMode === 'elimination'
+                  ? 'Elimination round 1 started.'
+                  : 'Offline combat started.'
+              );
+              setKillFeed([]);
+              let lIdx = 0;
+              let rIdx = 0;
+              return {
+                ...prev,
+                status: 'playing',
+                matchEndAt: Date.now() + prev.settings.timeLimitSec * 1000,
+                teamScores: { left: 0, right: 0 },
+                currentRound: 1,
+                roundScores: { left: 0, right: 0 },
+                roundPhase: 'fighting',
+                nextRoundAt: null,
+                lastRoundWinner: null,
+                winner: null,
+                winReason: null,
+                players: prev.players.map((p) => {
+                  const idx = p.team === 'left' ? lIdx++ : rIdx++;
+                  const sp = mapDef.spawns[p.team][idx % mapDef.spawns[p.team].length];
+                  return {
+                    ...p,
+                    ready: true,
+                    alive: true,
+                    health: 100,
+                    kills: 0,
+                    deaths: 0,
+                    respawnAt: null,
+                    primaryWeapon: p.nextPrimaryWeapon,
+                    activeSlot: 1,
+                    x: sp.x,
+                    y: sp.y,
+                    z: sp.z,
+                    yaw: sp.yaw,
+                    pitch: 0
+                  };
+                })
+              };
+            }
+            case 'return_to_lobby':
+              soundEngine.startMusic('lobby');
+              return {
+                ...prev,
+                status: 'lobby',
+                matchEndAt: null,
+                currentRound: 1,
+                roundScores: { left: 0, right: 0 },
+                roundPhase: 'fighting',
+                nextRoundAt: null,
+                lastRoundWinner: null,
+                winner: null,
+                winReason: null
+              };
+            default:
+              return prev;
+          }
+        });
+        return;
+      }
+
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+      }
+    },
+    [offlineMode, applyOfflineShot]
+  );
+
+  useEffect(() => {
+    let alive = true;
+    let reconnectTimer = 0;
+
+    const connect = () => {
+      if (!alive) return;
+      const wsUrl = deriveWsUrl(serverUrl);
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!alive) return;
+        setConnected(true);
+        setErrorMsg(null);
+        ws.send(JSON.stringify({ type: 'list_rooms' }));
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data as string) as ServerMessage;
+          switch (msg.type) {
+            case 'welcome':
+              localIdRef.current = msg.playerId;
+              setLocalId(msg.playerId);
+              break;
+            case 'room_list':
+              setRooms(msg.rooms);
+              break;
+            case 'room_state':
+              setOfflineMode(false);
+              setRoom(msg.room);
+              if (prevRoomStatusRef.current !== msg.room.status) {
+                if (msg.room.status === 'playing') {
+                  firstBloodAnnouncedRef.current = false;
+                  setKillFeed([]);
+                  setScoreboardOpen(false);
+                  setLoadoutOpen(false);
+                  soundEngine.startMusic('combat');
+                  soundEngine.announceVoice(
+                    msg.room.settings.gameMode === 'elimination'
+                      ? 'Elimination mode. Round 1 fight.'
+                      : 'Match start. Eliminate the opposing squad.'
+                  );
+                } else if (msg.room.status === 'lobby') {
+                  soundEngine.startMusic('lobby');
+                }
+                prevRoomStatusRef.current = msg.room.status;
+              }
+              break;
+            case 'error':
+              setErrorMsg(msg.message);
+              break;
+            case 'player_moved':
+              setRoom((prev) => {
+                if (!prev) return prev;
+                const players = prev.players.map((p) =>
+                  p.id === msg.playerId
+                    ? {
+                        ...p,
+                        x: msg.x,
+                        y: msg.y,
+                        z: msg.z,
+                        yaw: msg.yaw,
+                        pitch: msg.pitch,
+                        isMoving: msg.isMoving,
+                        isSprinting: msg.isSprinting,
+                        isCrouching: msg.isCrouching
+                      }
+                    : p
+                );
+                return { ...prev, players };
+              });
+              break;
+            case 'shot_fired':
+              if (msg.shooterId !== localIdRef.current) {
+                remoteShotRef.current.push({
+                  shooterId: msg.shooterId,
+                  weapon: msg.weapon,
+                  origin: msg.origin,
+                  hits: msg.hits
+                });
+              } else {
+                const hit = msg.hits.find((h) => h.hitPlayerId);
+                if (hit) {
+                  const hs = msg.hits.some((h) => h.headshot);
+                  localHitConfirmRef.current = hs ? 'head' : 'body';
+                  soundEngine.playHitmarker(hs);
+                } else if (msg.hits.some((h) => h.outOfRange)) {
+                  const spec = WEAPON_SPECS[msg.weapon];
+                  localRangeWarningRef.current = `${spec.shortName} di luar jarak efektif (${spec.range}m)`;
+                }
+              }
+              break;
+            case 'player_damaged':
+              if (msg.victimId === localIdRef.current) {
+                localDamageFlashRef.current = 0.85;
+                soundEngine.playDamageTaken();
+              }
+              setRoom((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.victimId ? { ...p, health: msg.health } : p
+                  )
+                };
+              });
+              break;
+            case 'player_killed':
+              setKillFeed((prev) => [msg.kill, ...prev].slice(0, 6));
+              if (msg.kill.killerId === localIdRef.current) {
+                soundEngine.playKillConfirm();
+                if (msg.kill.headshot) {
+                  soundEngine.announceVoice('Headshot');
+                } else if (!firstBloodAnnouncedRef.current) {
+                  soundEngine.announceVoice('First blood');
+                }
+              }
+              firstBloodAnnouncedRef.current = true;
+              setRoom((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  teamScores: msg.teamScores,
+                  players: prev.players.map((p) =>
+                    p.id === msg.kill.victimId
+                      ? { ...p, alive: false, health: 0, respawnAt: msg.respawnAt }
+                      : p
+                  )
+                };
+              });
+              break;
+            case 'player_respawned':
+              setRoom((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  players: prev.players.map((p) =>
+                    p.id === msg.player.id ? msg.player : p
+                  )
+                };
+              });
+              break;
+            case 'round_ended':
+              soundEngine.announceVoice(
+                msg.winner === 'left'
+                  ? 'Round over. Alpha team wins'
+                  : msg.winner === 'right'
+                    ? 'Round over. Bravo team wins'
+                    : 'Round draw'
+              );
+              break;
+            case 'round_started':
+              setRoom(msg.room);
+              soundEngine.announceVoice(`Round ${msg.room.currentRound}`);
+              break;
+            case 'match_ended':
+              setRoom(msg.room);
+              setScoreboardOpen(false);
+              setLoadoutOpen(false);
+              if (document.pointerLockElement) document.exitPointerLock();
+              if (msg.winner === 'left') {
+                soundEngine.announceVoice('Alpha team victory');
+              } else if (msg.winner === 'right') {
+                soundEngine.announceVoice('Bravo team victory');
+              } else {
+                soundEngine.announceVoice('Match draw');
+              }
+              break;
+          }
+        } catch {
+          // ignore parse error
+        }
+      };
+
+      ws.onclose = () => {
+        if (!alive) return;
+        setConnected(false);
+        reconnectTimer = window.setTimeout(connect, 2500);
+      };
+    };
+
+    connect();
+    return () => {
+      alive = false;
+      clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [serverUrl]);
+
+  const handleChangeServerUrl = (url: string) => {
+    localStorage.setItem('mb_server_url', url);
+    setRoom(null);
+    setOfflineMode(false);
+    setServerUrl(url);
+  };
+
+  const handleStartOffline = (playerName: string) => {
+    const id = 'OFFLINE_LOCAL';
+    localIdRef.current = id;
+    setLocalId(id);
+    setOfflineMode(true);
+    const defaultMap: MapId = 'mansion';
+    const sp = getMapDef(defaultMap).spawns.left[0];
+    const bots = buildOfflineBots(2, defaultMap, 'left');
+    setRoom({
+      code: 'OFFLINE',
+      name: 'Latihan Offline',
+      hostId: id,
+      status: 'lobby',
+      settings: {
+        gameMode: 'deathmatch',
+        mapId: defaultMap,
+        killLimit: 20,
+        roundLimit: 5,
+        timeLimitSec: 300,
+        botCount: 2
+      },
+      teamScores: { left: 0, right: 0 },
+      currentRound: 1,
+      roundScores: { left: 0, right: 0 },
+      roundPhase: 'fighting',
+      nextRoundAt: null,
+      lastRoundWinner: null,
+      matchEndAt: null,
+      winner: null,
+      winReason: null,
+      players: [
+        {
+          id,
+          name: (playerName || 'Operator').trim().slice(0, 18) || 'Operator',
+          team: 'left',
+          ready: true,
+          isHost: true,
+          primaryWeapon: 'smg',
+          nextPrimaryWeapon: 'smg',
+          activeSlot: 1,
+          kills: 0,
+          deaths: 0,
+          health: 100,
+          alive: true,
+          x: sp.x,
+          y: sp.y,
+          z: sp.z,
+          yaw: sp.yaw,
+          pitch: 0,
+          isMoving: false,
+          isSprinting: false,
+          isCrouching: false,
+          respawnAt: null
+        },
+        ...bots
+      ]
+    });
+  };
+
+  const handleOfflineSettingsUpdate = (settings: {
+    gameMode: 'deathmatch' | 'elimination';
+    mapId: MapId;
+    killLimit: number;
+    roundLimit: number;
+    timeLimitSec: number;
+    botCount?: number;
+  }) => {
+    if (offlineMode) {
+      setRoom((prev) => {
+        if (!prev) return prev;
+        const me = prev.players.find((p) => p.id === localIdRef.current);
+        if (!me) return prev;
+        const nextBots = settings.botCount ?? prev.settings.botCount;
+        const bots = buildOfflineBots(nextBots, settings.mapId, me.team);
+        return {
+          ...prev,
+          settings: {
+            gameMode: settings.gameMode,
+            mapId: settings.mapId,
+            killLimit: settings.killLimit,
+            roundLimit: settings.roundLimit,
+            timeLimitSec: settings.timeLimitSec,
+            botCount: nextBots
+          },
+          players: [me, ...bots]
+        };
+      });
+      return;
+    }
+
+    sendMsg({
+      type: 'update_settings',
+      gameMode: settings.gameMode,
+      mapId: settings.mapId,
+      killLimit: settings.killLimit,
+      roundLimit: settings.roundLimit,
+      timeLimitSec: settings.timeLimitSec
+    });
+  };
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#0b0d11]">
+      {isPortrait && !dismissPortrait && room && room.status === 'playing' && (
+        <div className="fixed inset-0 z-50 bg-[#0b0d11]/95 flex flex-col items-center justify-center p-6 text-center">
+          <RotateCw className="w-10 h-10 text-amber-400 mb-3" />
+          <h2 className="font-display text-lg font-bold text-white">
+            Putar Layar ke Mode Landscape
+          </h2>
+          <p className="text-xs text-slate-400 mt-1.5 max-w-xs">
+            Ar FPS Shooterz dirancang khusus dalam tampilan layar mendatar (landscape) untuk kontrol FPS dan bidikan terbaik.
+          </p>
+          <button
+            type="button"
+            onClick={() => setDismissPortrait(true)}
+            className="mt-4 px-4 py-2 rounded bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
+          >
+            Lanjutkan di Layar Ini
+          </button>
+        </div>
+      )}
+
+      {startupLoading && (
+        <StartupLoadingScreen
+          onFinished={() => {
+            setStartupLoading(false);
+            if (localStorage.getItem(SKIP_DEV_POPUP_KEY) !== 'true') {
+              setDevInfoOpen(true);
+            }
+          }}
+        />
+      )}
+
+      {devInfoOpen && <DevInfoModal onClose={() => setDevInfoOpen(false)} />}
+
+      {customAssetsOpen && (
+        <CustomAssetsModal
+          onClose={() => {
+            setCustomAssetsOpen(false);
+            setAssetVersion((v) => v + 1);
+          }}
+        />
+      )}
+
+      {hudSettingsOpen && (
+        <HudSettingsModal
+          layout={hudLayout}
+          wakeLock={wakeLock}
+          onChangeLayout={setHudLayout}
+          onClose={() => setHudSettingsOpen(false)}
+        />
+      )}
+
+      {!room ? (
+        <NetworkEntryScreen
+          connected={connected}
+          serverUrl={serverUrl}
+          onChangeServerUrl={handleChangeServerUrl}
+          networkInfo={networkInfo}
+          rooms={rooms}
+          errorMsg={errorMsg}
+          onClearError={() => setErrorMsg(null)}
+          onRefreshRooms={() => sendMsg({ type: 'list_rooms' })}
+          onCreateRoom={(playerName, roomName) => {
+            setOfflineMode(false);
+            sendMsg({ type: 'create_room', playerName, roomName });
+          }}
+          onJoinRoom={(playerName, roomCode) => {
+            setOfflineMode(false);
+            sendMsg({ type: 'join_room', playerName, roomCode });
+          }}
+          onStartOffline={handleStartOffline}
+          onOpenCustomAssets={() => setCustomAssetsOpen(true)}
+          onOpenDevInfo={() => setDevInfoOpen(true)}
+        />
+      ) : room.status === 'lobby' ? (
+        <RoomLobby
+          room={room}
+          localId={localId}
+          offlineMode={offlineMode}
+          networkInfo={networkInfo}
+          errorMsg={errorMsg}
+          wakeLock={wakeLock}
+          onClearError={() => setErrorMsg(null)}
+          onSwitchTeam={(team: TeamId) => sendMsg({ type: 'switch_team', team })}
+          onToggleReady={() => sendMsg({ type: 'toggle_ready' })}
+          onUpdateSettings={handleOfflineSettingsUpdate}
+          onSelectPrimary={(weapon: PrimaryWeaponId) =>
+            sendMsg({ type: 'select_primary_weapon', weapon })
+          }
+          onOpenHudSettings={() => setHudSettingsOpen(true)}
+          onOpenCustomAssets={() => setCustomAssetsOpen(true)}
+          onOpenDevInfo={() => setDevInfoOpen(true)}
+          onStartMatch={() => sendMsg({ type: 'start_match' })}
+          onLeaveRoom={() => {
+            if (!offlineMode) sendMsg({ type: 'leave_room' });
+            setOfflineMode(false);
+            setRoom(null);
+            prevRoomStatusRef.current = 'none';
+            soundEngine.stopMusic();
+          }}
+        />
+      ) : (
+        <>
+          <FpsCanvas
+            key={`fps-${room.code}-${assetVersion}`}
+            room={room}
+            localId={localId}
+            touchInputRef={touchInputRef}
+            isOverlayOpen={scoreboardOpen || loadoutOpen || hudSettingsOpen || room.status === 'ended'}
+            onHudUpdate={setHud}
+            onSendMove={(payload) => sendMsg({ type: 'player_move', ...payload })}
+            onSendFire={(slot, origin, rays) =>
+              sendMsg({ type: 'player_fire', slot, origin, rays })
+            }
+            onSwitchSlot={(slot) => sendMsg({ type: 'switch_slot', slot })}
+            onOpenScoreboard={setScoreboardOpen}
+            onOpenLoadout={() => setLoadoutOpen((v) => !v)}
+            remoteShotRef={remoteShotRef}
+            localHitConfirmRef={localHitConfirmRef}
+            localRangeWarningRef={localRangeWarningRef}
+            localDamageFlashRef={localDamageFlashRef}
+          />
+          <GameHud
+            room={room}
+            localId={localId}
+            hud={hud}
+            killFeed={killFeed}
+            scoreboardOpen={scoreboardOpen}
+            loadoutOpen={loadoutOpen}
+            hudLayout={hudLayout}
+            touchInputRef={touchInputRef}
+            onToggleScoreboard={(open) => {
+              if (open && document.pointerLockElement) document.exitPointerLock();
+              setScoreboardOpen(open);
+            }}
+            onToggleLoadout={(open) => {
+              if (open && document.pointerLockElement) document.exitPointerLock();
+              setLoadoutOpen(open);
+            }}
+            onOpenHudSettings={() => {
+              if (document.pointerLockElement) document.exitPointerLock();
+              setHudSettingsOpen(true);
+            }}
+            onSelectNextPrimary={(weapon) =>
+              sendMsg({ type: 'select_primary_weapon', weapon })
+            }
+            onQuickSwitchSlot={(slot) => sendMsg({ type: 'switch_slot', slot })}
+            onReturnToLobby={() => sendMsg({ type: 'return_to_lobby' })}
+            onLeaveRoom={() => {
+              if (document.pointerLockElement) document.exitPointerLock();
+              if (!offlineMode) sendMsg({ type: 'leave_room' });
+              setOfflineMode(false);
+              setRoom(null);
+              prevRoomStatusRef.current = 'none';
+              soundEngine.stopMusic();
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+}

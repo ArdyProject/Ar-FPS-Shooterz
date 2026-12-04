@@ -1,0 +1,8 @@
+{
+  "name": "Ar FPS Shooterz - Tactical WiFi LAN & Bluetooth FPS",
+  "description": "3D landscape tactical FPS multiplayer game over WiFi/LAN & Bluetooth featuring custom .GLB 3D models, custom .WAV audio studio, 8v8 team lobby, and 3D weaponry by ARDY LASRO GANDA SIHOMBING (ArdyProject).",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
