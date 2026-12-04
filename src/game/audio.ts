@@ -260,6 +260,10 @@ class TacticalAudioEngine {
   public playWeaponFire(weapon: WeaponId, distanceAttenuation = 1): void {
     if (!this.sfxEnabled) return;
     const vol = Math.max(0.05, Math.min(1, distanceAttenuation));
+    if (weapon === 'bomb') {
+      this.playThrowBomb(vol);
+      return;
+    }
     const assetKey: AudioAssetKey =
       weapon === 'kukri' ? 'slash_kukri' : (`shot_${weapon}` as AudioAssetKey);
 
@@ -433,6 +437,58 @@ class TacticalAudioEngine {
     osc.stop(t + 0.065);
   }
 
+  public playThrowBomb(volume = 0.9): void {
+    if (!this.sfxEnabled) return;
+    if (this.playWavBuffer('throw_bomb', volume, 0.04)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(380, t);
+    o.frequency.exponentialRampToValueAtTime(120, t + 0.22);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.28 * volume, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+    o.connect(g);
+    g.connect(this.sfxGain);
+    o.start(t);
+    o.stop(t + 0.25);
+  }
+
+  public playExplodeBomb(volume = 1): void {
+    if (!this.sfxEnabled) return;
+    if (this.playWavBuffer('explode_bomb', volume, 0.03)) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const t = ctx.currentTime;
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(900, t);
+    lp.frequency.exponentialRampToValueAtTime(80, t + 0.55);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.85 * volume, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+    noise.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+    noise.start(t);
+    noise.stop(t + 0.72);
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(70, t);
+    o.frequency.exponentialRampToValueAtTime(28, t + 0.45);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.55 * volume, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+    o.connect(og);
+    og.connect(this.sfxGain);
+    o.start(t);
+    o.stop(t + 0.52);
+  }
+
   public playKillConfirm(): void {
     if (!this.sfxEnabled) return;
     if (this.playWavBuffer('kill_confirm', 0.85)) return;
@@ -542,6 +598,10 @@ class TacticalAudioEngine {
         this.playWeaponFire(key.replace('shot_', '') as WeaponId, 1);
       } else if (key === 'slash_kukri') {
         this.playWeaponFire('kukri', 1);
+      } else if (key === 'throw_bomb') {
+        this.playThrowBomb(1);
+      } else if (key === 'explode_bomb') {
+        this.playExplodeBomb(1);
       } else if (key === 'reload') {
         this.playReload();
       } else if (key === 'weapon_switch') {

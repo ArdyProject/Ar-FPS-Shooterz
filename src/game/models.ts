@@ -270,6 +270,21 @@ function createFallbackWeaponModel(weaponId: WeaponId): THREE.Group {
     scopeLens.rotation.x = Math.PI / 2;
     scopeLens.position.set(0, 0.08, -0.195);
     group.add(upper, barrel, suppressor, stock, mag, scopeBody, scopeLens);
+  } else if (weaponId === 'bomb') {
+    // Compact frag / C4 style grenade
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.055, 14, 12), MAT_DARK_POLYMER);
+    body.scale.set(1, 1.15, 1);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.008, 8, 20), MAT_GUNMETAL);
+    band.rotation.x = Math.PI / 2;
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.055, 0.006), MAT_GUNMETAL);
+    lever.position.set(0.035, 0.03, 0);
+    lever.rotation.z = -0.35;
+    const pin = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.003, 6, 12), MAT_BRASS);
+    pin.position.set(0.02, 0.055, 0.01);
+    pin.rotation.y = 0.4;
+    const light = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), MAT_RED_DOT);
+    light.position.set(0, 0.06, 0.02);
+    group.add(body, band, lever, pin, light);
   } else {
     const bladeShape = new THREE.Shape();
     bladeShape.moveTo(0, 0);
@@ -332,7 +347,7 @@ export function createWeaponModel(weaponId: WeaponId): THREE.Group {
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
     if (maxDim > 2.2 || (maxDim > 0 && maxDim < 0.08)) {
-      const targetLen = weaponId === 'kukri' ? 0.42 : 0.72;
+      const targetLen = weaponId === 'kukri' ? 0.42 : weaponId === 'bomb' ? 0.28 : 0.72;
       const s = targetLen / maxDim;
       cloned.scale.multiplyScalar(s);
       const center = box.getCenter(new THREE.Vector3()).multiplyScalar(s);
@@ -776,6 +791,9 @@ export function createFirstPersonRig(initialWeapon: WeaponId) {
       if (w === 'kukri') {
         leftArm.visible = false;
         weaponPivot.position.set(0.24, -0.28, -0.38);
+      } else if (w === 'bomb') {
+        leftArm.visible = true;
+        weaponPivot.position.set(0.2, -0.22, -0.35);
       } else {
         leftArm.visible = true;
         weaponPivot.position.set(0.17, -0.24, -0.42);

@@ -13,7 +13,7 @@ import {
   resolvePlayerCollisions
 } from '../shared/mapData';
 import { buildMansionMap } from './mapBuilder';
-import { createFirstPersonRig, createOperatorModel, type OperatorRig } from './models';
+import { createFirstPersonRig, createOperatorModel, createWeaponModel, type OperatorRig } from './models';
 import { soundEngine } from './audio';
 
 export interface LocalHudSnapshot {
@@ -21,7 +21,7 @@ export interface LocalHudSnapshot {
   magSize: number;
   isReloading: boolean;
   isAds: boolean;
-  activeSlot: 1 | 2;
+  activeSlot: 1 | 2 | 3;
   primaryWeapon: WeaponId;
   nextPrimaryWeapon: WeaponId;
   health: number;
@@ -63,8 +63,8 @@ interface FpsCanvasProps {
     isSprinting: boolean;
     isCrouching: boolean;
   }) => void;
-  onSendFire: (slot: 1 | 2, origin: [number, number, number], rays: Array<[number, number, number]>) => void;
-  onSwitchSlot: (slot: 1 | 2) => void;
+  onSendFire: (slot: 1 | 2 | 3, origin: [number, number, number], rays: Array<[number, number, number]>) => void;
+  onSwitchSlot: (slot: 1 | 2 | 3) => void;
   onOpenScoreboard: (open: boolean) => void;
   onOpenLoadout: () => void;
   remoteShotRef: React.MutableRefObject<
@@ -206,7 +206,7 @@ export function FpsCanvas({
       alive: meInit?.alive ?? true,
       currentRound: roomRef.current.currentRound,
       primaryWeapon: meInit?.primaryWeapon ?? 'smg',
-      activeSlot: (meInit?.activeSlot ?? 1) as 1 | 2,
+      activeSlot: (meInit?.activeSlot ?? 1) as 1 | 2 | 3,
       ammo: WEAPON_SPECS[meInit?.primaryWeapon ?? 'smg'].magSize,
       isReloading: false,
       reloadStartAt: 0,
@@ -221,9 +221,10 @@ export function FpsCanvas({
       rangeWarnTimer: 0
     };
 
-    const fpRig = createFirstPersonRig(
-      localState.activeSlot === 2 ? 'kukri' : localState.primaryWeapon
-    );
+    const weaponForSlot = (slot: 1 | 2 | 3): WeaponId =>
+      slot === 2 ? 'kukri' : slot === 3 ? 'bomb' : localState.primaryWeapon;
+
+    const fpRig = createFirstPersonRig(weaponForSlot(localState.activeSlot));
     camera.add(fpRig.root);
 
     const remoteActors = new Map<string, RemoteActor>();
@@ -233,6 +234,42 @@ export function FpsCanvas({
       transparent: true,
       opacity: 0.85
     });
+
+    // Flying bomb projectiles + explosion FX
+    const activeBombs: Array<{
+      mesh: THREE.Object3D;
+      vx: number;
+      vy: number;
+      vz: number;
+      life: number;
+      exploded: boolean;
+    }> = [];
+    const explosionRings: Array<{ mesh: THREE.Mesh; life: number; maxLife: number }> = [];
+
+    const spawnExplosionFx = (x: number, y: number, z: number) => {
+      soundEngine.playExplodeBomb(1);
+      const ringGeo = new THREE.RingGeometry(0.2, 0.55, 32);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xff6b1a,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(x, y + 0.15, z);
+      scene.add(ring);
+      explosionRings.push({ mesh: ring, life: 0.55, maxLife: 0.55 });
+
+      const flash = new THREE.Mesh(
+        new THREE.SphereGeometry(0.35, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.9 })
+      );
+      flash.position.set(x, y + 0.4, z);
+      scene.add(flash);
+      explosionRings.push({ mesh: flash, life: 0.22, maxLife: 0.22 });
+    };
 
     const spawnTracer = (start: [number, number, number], end: [number, number, number]) => {
       const geo = new THREE.BufferGeometry().setFromPoints([
@@ -250,7 +287,7 @@ export function FpsCanvas({
     let pointerLocked = false;
 
     const triggerReload = () => {
-      if (localState.activeSlot === 2 || localState.isReloading) return;
+      if (localState.activeSlot !== 1 || localState.isReloading) return;
       const spec = WEAPON_SPECS[localState.primaryWeapon];
       if (localState.ammo >= spec.magSize) return;
       localState.isReloading = true;
@@ -259,12 +296,12 @@ export function FpsCanvas({
       soundEngine.playReload();
     };
 
-    const switchSlotLocal = (nextSlot: 1 | 2) => {
+    const switchSlotLocal = (nextSlot: 1 | 2 | 3) => {
       if (localState.activeSlot === nextSlot) return;
       localState.activeSlot = nextSlot;
       localState.isReloading = false;
       localState.drawAnim = 1.0;
-      fpRig.setWeapon(nextSlot === 2 ? 'kukri' : localState.primaryWeapon);
+      fpRig.setWeapon(weaponForSlot(nextSlot));
       soundEngine.playWeaponSwitch();
       callbacksRef.current.onSwitchSlot(nextSlot);
     };
@@ -288,8 +325,12 @@ export function FpsCanvas({
         switchSlotLocal(1);
       } else if (e.code === 'Digit2') {
         switchSlotLocal(2);
+      } else if (e.code === 'Digit3') {
+        switchSlotLocal(3);
       } else if (e.code === 'KeyQ') {
-        switchSlotLocal(localState.activeSlot === 1 ? 2 : 1);
+        // Cycle 1 → 2 → 3 → 1
+        const next = (localState.activeSlot === 1 ? 2 : localState.activeSlot === 2 ? 3 : 1) as 1 | 2 | 3;
+        switchSlotLocal(next);
       } else if (e.code === 'KeyR') {
         triggerReload();
       }
@@ -366,8 +407,7 @@ export function FpsCanvas({
       const curRoom = roomRef.current;
       if (curRoom.roundPhase !== 'fighting' || !localState.alive || localState.isReloading) return;
 
-      const activeWeapon: WeaponId =
-        localState.activeSlot === 2 ? 'kukri' : localState.primaryWeapon;
+      const activeWeapon: WeaponId = weaponForSlot(localState.activeSlot);
       const spec = WEAPON_SPECS[activeWeapon];
 
       if (nowMs - localState.lastFireAt < spec.fireRateMs) return;
@@ -382,10 +422,10 @@ export function FpsCanvas({
 
       localState.lastFireAt = nowMs;
       localState.recoilPitch += spec.recoilKick;
-      localState.recoilKickZ = activeWeapon === 'kukri' ? 0 : 0.095;
+      localState.recoilKickZ = activeWeapon === 'kukri' || activeWeapon === 'bomb' ? 0 : 0.095;
       if (activeWeapon === 'kukri') {
         localState.kukriSwing = 1.0;
-      } else {
+      } else if (activeWeapon !== 'bomb') {
         (fpRig.muzzleFlash.material as THREE.MeshBasicMaterial).opacity = 1;
       }
 
@@ -399,6 +439,27 @@ export function FpsCanvas({
       const origin: [number, number, number] = [localState.x, localState.y + eyeH, localState.z];
       const rays: Array<[number, number, number]> = [];
 
+      // —— BOMB THROW ——
+      if (activeWeapon === 'bomb') {
+        _rayDir.set(0, 0, -1).applyEuler(_euler);
+        rays.push([_rayDir.x, _rayDir.y, _rayDir.z]);
+        const throwSpeed = 16;
+        const bombMesh = createWeaponModel('bomb');
+        bombMesh.position.set(origin[0], origin[1] - 0.15, origin[2]);
+        bombMesh.scale.setScalar(1.4);
+        scene.add(bombMesh);
+        activeBombs.push({
+          mesh: bombMesh,
+          vx: _rayDir.x * throwSpeed,
+          vy: _rayDir.y * throwSpeed + 3.2,
+          vz: _rayDir.z * throwSpeed,
+          life: 0.85,
+          exploded: false
+        });
+        callbacksRef.current.onSendFire(3, origin, rays);
+        return;
+      }
+
       for (let i = 0; i < spec.pellets; i++) {
         _rayDir.set(0, 0, -1).applyEuler(_euler);
         if (spread > 0) {
@@ -409,7 +470,6 @@ export function FpsCanvas({
         }
         rays.push([_rayDir.x, _rayDir.y, _rayDir.z]);
 
-        // Full distance raycast to check if target/practice board is beyond effective max range
         const wallDistFull = raycastMapDistance(
           origin[0],
           origin[1],
@@ -552,14 +612,14 @@ export function FpsCanvas({
           localState.ammo = WEAPON_SPECS[me.primaryWeapon].magSize;
           localState.isReloading = false;
           localState.drawAnim = 1.0;
-          fpRig.setWeapon(me.activeSlot === 2 ? 'kukri' : me.primaryWeapon);
+          fpRig.setWeapon(weaponForSlot(me.activeSlot as 1 | 2 | 3));
         } else {
           localState.alive = me.alive;
         }
         if (me.activeSlot !== localState.activeSlot && me.alive) {
-          localState.activeSlot = me.activeSlot;
+          localState.activeSlot = me.activeSlot as 1 | 2 | 3;
           localState.drawAnim = 1.0;
-          fpRig.setWeapon(me.activeSlot === 2 ? 'kukri' : localState.primaryWeapon);
+          fpRig.setWeapon(weaponForSlot(localState.activeSlot));
         }
       }
 
@@ -609,7 +669,7 @@ export function FpsCanvas({
       const isMoving = mag > 0.08 && canMove;
 
       if (isMoving) {
-        const activeWep = localState.activeSlot === 2 ? 'kukri' : localState.primaryWeapon;
+        const activeWep = weaponForSlot(localState.activeSlot);
         const baseSpeed = isCrouching ? 3.2 : isSprinting && !isAds ? 7.1 : 5.2;
         const speed = baseSpeed * WEAPON_SPECS[activeWep].moveSpeedMult;
 
@@ -651,7 +711,7 @@ export function FpsCanvas({
       if (!overlayOpenRef.current && (mouseDownLeft || ti.firing)) {
         attemptFire(nowMs, isAds);
         const curWepSpec =
-          WEAPON_SPECS[localState.activeSlot === 2 ? 'kukri' : localState.primaryWeapon];
+          WEAPON_SPECS[weaponForSlot(localState.activeSlot)];
         if (!curWepSpec.isAutomatic) {
           mouseDownLeft = false;
           ti.firing = false;
@@ -766,7 +826,10 @@ export function FpsCanvas({
         activeRemoteIds.add(p.id);
         let actor = remoteActors.get(p.id);
         if (!actor) {
-          const rig = createOperatorModel(p.team, p.activeSlot === 2 ? 'kukri' : p.primaryWeapon);
+          const rig = createOperatorModel(
+            p.team,
+            p.activeSlot === 2 ? 'kukri' : p.activeSlot === 3 ? 'bomb' : p.primaryWeapon
+          );
           rig.root.position.set(p.x, p.y, p.z);
           scene.add(rig.root);
           actor = {
@@ -783,7 +846,9 @@ export function FpsCanvas({
           actor.targetYaw = p.yaw;
           actor.targetPitch = p.pitch;
           actor.rig.setTeam(p.team);
-          actor.rig.setWeapon(p.activeSlot === 2 ? 'kukri' : p.primaryWeapon);
+          actor.rig.setWeapon(
+            p.activeSlot === 2 ? 'kukri' : p.activeSlot === 3 ? 'bomb' : p.primaryWeapon
+          );
         }
 
         actor.rig.root.position.x = THREE.MathUtils.damp(actor.rig.root.position.x, actor.targetPos.x, 16, dt);
@@ -826,6 +891,44 @@ export function FpsCanvas({
               spawnTracer(shot.origin, h.endPoint);
             }
           }
+        }
+      }
+
+      // Bomb projectile flight + explode FX
+      for (let i = activeBombs.length - 1; i >= 0; i--) {
+        const b = activeBombs[i];
+        b.life -= dt;
+        b.vy -= 18 * dt;
+        b.mesh.position.x += b.vx * dt;
+        b.mesh.position.y += b.vy * dt;
+        b.mesh.position.z += b.vz * dt;
+        b.mesh.rotation.x += 6 * dt;
+        b.mesh.rotation.z += 4 * dt;
+        if (b.mesh.position.y < 0.12) {
+          b.mesh.position.y = 0.12;
+          b.vy = 0;
+          b.vx *= 0.4;
+          b.vz *= 0.4;
+        }
+        if (b.life <= 0 && !b.exploded) {
+          b.exploded = true;
+          spawnExplosionFx(b.mesh.position.x, b.mesh.position.y, b.mesh.position.z);
+          scene.remove(b.mesh);
+          activeBombs.splice(i, 1);
+        }
+      }
+      for (let i = explosionRings.length - 1; i >= 0; i--) {
+        const er = explosionRings[i];
+        er.life -= dt;
+        const t = 1 - er.life / er.maxLife;
+        er.mesh.scale.setScalar(1 + t * 8);
+        const mat = er.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = Math.max(0, 1 - t);
+        if (er.life <= 0) {
+          scene.remove(er.mesh);
+          er.mesh.geometry.dispose();
+          mat.dispose();
+          explosionRings.splice(i, 1);
         }
       }
 

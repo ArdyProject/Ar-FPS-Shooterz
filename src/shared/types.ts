@@ -12,14 +12,15 @@ export type PrimaryWeaponId =
   | 'sniper'
   | 'sniper_semi';
 export type SecondaryWeaponId = 'kukri';
-export type WeaponId = PrimaryWeaponId | SecondaryWeaponId;
+export type UtilityWeaponId = 'bomb';
+export type WeaponId = PrimaryWeaponId | SecondaryWeaponId | UtilityWeaponId;
 export type RoomStatus = 'lobby' | 'playing' | 'ended';
 export type RoundPhase = 'fighting' | 'round_intermission';
 export type WeaponRangeCategory = 'close' | 'medium' | 'long' | 'melee';
 
 export interface WeaponSpec {
   id: WeaponId;
-  slot: 1 | 2;
+  slot: 1 | 2 | 3;
   name: string;
   shortName: string;
   category: string;
@@ -249,6 +250,28 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     recoilKick: 0.03,
     isAutomatic: false,
     description: 'KHUSUS JARAK DEKAT (2.7m): Bilah melengkung tajam dengan kecepatan lari ekstra.'
+  },
+  bomb: {
+    id: 'bomb',
+    slot: 3,
+    name: 'C4 Frag Bomb',
+    shortName: 'BOMB',
+    category: 'Explosive',
+    rangeCategory: 'close',
+    damage: 95,
+    headshotMult: 1,
+    pellets: 1,
+    fireRateMs: 2800,
+    reloadMs: 0,
+    magSize: 0,
+    range: 9.5, // explosion radius
+    effectiveRange: 5.5,
+    spread: 0,
+    adsSpread: 0,
+    moveSpeedMult: 1.0,
+    recoilKick: 0.01,
+    isAutomatic: false,
+    description: 'Slot 3 — lempar granat ledak. Radius ~9.5m, damage tinggi di pusat ledakan. Cooldown 2.8s.'
   }
 };
 
@@ -270,7 +293,7 @@ export interface PlayerState {
   isBot?: boolean;
   primaryWeapon: PrimaryWeaponId;
   nextPrimaryWeapon: PrimaryWeaponId;
-  activeSlot: 1 | 2;
+  activeSlot: 1 | 2 | 3;
   kills: number;
   deaths: number;
   health: number;
@@ -356,7 +379,7 @@ export type ClientMessage =
       timeLimitSec: number;
     }
   | { type: 'select_primary_weapon'; weapon: PrimaryWeaponId }
-  | { type: 'switch_slot'; slot: 1 | 2 }
+  | { type: 'switch_slot'; slot: 1 | 2 | 3 }
   | { type: 'start_match' }
   | { type: 'return_to_lobby' }
   | {
@@ -372,7 +395,7 @@ export type ClientMessage =
     }
   | {
       type: 'player_fire';
-      slot: 1 | 2;
+      slot: 1 | 2 | 3;
       origin: [number, number, number];
       rays: Array<[number, number, number]>;
     }

@@ -474,7 +474,7 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
       if (!room) return;
       const player = room.players.find((p) => p.id === client.id);
       if (!player) return;
-      if (msg.slot !== 1 && msg.slot !== 2) return;
+      if (msg.slot !== 1 && msg.slot !== 2 && msg.slot !== 3) return;
 
       player.activeSlot = msg.slot;
       broadcastRoom(room, { type: 'room_state', room });
@@ -590,9 +590,9 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
       const shooter = room.players.find((p) => p.id === client.id);
       if (!shooter || !shooter.alive) return;
 
-      const slot = msg.slot === 2 ? 2 : 1;
+      const slot = msg.slot === 2 ? 2 : msg.slot === 3 ? 3 : 1;
       shooter.activeSlot = slot;
-      const weaponId = slot === 2 ? 'kukri' : shooter.primaryWeapon;
+      const weaponId = slot === 2 ? 'kukri' : slot === 3 ? 'bomb' : shooter.primaryWeapon;
       const spec = WEAPON_SPECS[weaponId];
 
       const now = Date.now();
@@ -619,7 +619,35 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
 
       const victimDamage = new Map<string, { total: number; headshot: boolean }>();
 
-      for (const ray of rays) {
+      if (weaponId === 'bomb') {
+        const ray = rays[0] ?? [0, 0, -1];
+        const len = Math.hypot(ray[0], ray[1], ray[2]) || 1;
+        const dx = ray[0] / len;
+        const dy = ray[1] / len;
+        const dz = ray[2] / len;
+        const throwDist = Math.min(
+          14,
+          raycastMapDistance(safeOx, safeOy, safeOz, dx, dy, dz, 16, room.settings.mapId)
+        );
+        const landX = safeOx + dx * throwDist;
+        const landZ = safeOz + dz * throwDist;
+        const landY = 0.2;
+        hitResults.push({ endPoint: [landX, landY, landZ] });
+        for (const target of room.players) {
+          if (target.id === shooter.id || target.team === shooter.team || !target.alive) continue;
+          const dist = Math.hypot(target.x - landX, target.z - landZ);
+          if (dist > spec.range) continue;
+          const falloff =
+            dist <= spec.effectiveRange
+              ? 1
+              : Math.max(0.25, 1 - (dist - spec.effectiveRange) / (spec.range - spec.effectiveRange));
+          const dmg = Math.round(spec.damage * falloff);
+          const prevD = victimDamage.get(target.id);
+          if (!prevD || dmg > prevD.total) {
+            victimDamage.set(target.id, { total: dmg, headshot: false });
+          }
+        }
+      } else for (const ray of rays) {
         const len = Math.hypot(ray[0], ray[1], ray[2]) || 1;
         const dx = ray[0] / len;
         const dy = ray[1] / len;

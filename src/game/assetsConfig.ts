@@ -18,12 +18,15 @@ export const WEAPON_GLB_PATHS: Record<WeaponId, string> = {
   shotgun_auto: './assets/models/weapon_shotgun_auto.glb',
   sniper: './assets/models/weapon_sniper.glb',
   sniper_semi: './assets/models/weapon_sniper_semi.glb',
-  kukri: './assets/models/weapon_kukri.glb'
+  kukri: './assets/models/weapon_kukri.glb',
+  bomb: './assets/models/weapon_bomb.glb'
 };
 
 export type AudioAssetKey =
-  | `shot_${Exclude<WeaponId, 'kukri'>}`
+  | `shot_${Exclude<WeaponId, 'kukri' | 'bomb'>}`
   | 'slash_kukri'
+  | 'throw_bomb'
+  | 'explode_bomb'
   | 'reload'
   | 'weapon_switch'
   | 'footstep'
@@ -44,6 +47,8 @@ export const AUDIO_WAV_PATHS: Record<AudioAssetKey, string> = {
   shot_sniper: './assets/audio/shot_sniper.wav',
   shot_sniper_semi: './assets/audio/shot_sniper_semi.wav',
   slash_kukri: './assets/audio/slash_kukri.wav',
+  throw_bomb: './assets/audio/throw_bomb.wav',
+  explode_bomb: './assets/audio/explode_bomb.wav',
   reload: './assets/audio/reload.wav',
   weapon_switch: './assets/audio/weapon_switch.wav',
   footstep: './assets/audio/footstep.wav',

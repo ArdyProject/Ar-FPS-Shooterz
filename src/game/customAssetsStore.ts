@@ -46,7 +46,8 @@ export const ALL_MODEL_ASSETS: ModelAssetMeta[] = [
   { key: 'weapon_shotgun_auto', label: 'M870 Striker Combat', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.shotgun_auto },
   { key: 'weapon_sniper', label: 'L96 Spectre Sniper', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.sniper },
   { key: 'weapon_sniper_semi', label: 'SCAR-SSR Marksman', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.sniper_semi },
-  { key: 'weapon_kukri', label: 'Amok Kukri (Melee)', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.kukri }
+  { key: 'weapon_kukri', label: 'Amok Kukri (Melee)', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.kukri },
+  { key: 'weapon_bomb', label: 'C4 Frag Bomb (Slot 3)', group: 'Senjata', defaultPath: WEAPON_GLB_PATHS.bomb }
 ];
 
 export const ALL_AUDIO_ASSETS: AudioAssetMeta[] = [
@@ -59,6 +60,8 @@ export const ALL_AUDIO_ASSETS: AudioAssetMeta[] = [
   { key: 'shot_sniper', label: 'Tembakan L96 Sniper', group: 'Senjata & Melee', defaultPath: AUDIO_WAV_PATHS.shot_sniper },
   { key: 'shot_sniper_semi', label: 'Tembakan SCAR Sniper', group: 'Senjata & Melee', defaultPath: AUDIO_WAV_PATHS.shot_sniper_semi },
   { key: 'slash_kukri', label: 'Tebasan Amok Kukri', group: 'Senjata & Melee', defaultPath: AUDIO_WAV_PATHS.slash_kukri },
+  { key: 'throw_bomb', label: 'Lempar Bomb', group: 'Senjata & Melee', defaultPath: AUDIO_WAV_PATHS.throw_bomb },
+  { key: 'explode_bomb', label: 'Ledakan Bomb', group: 'Senjata & Melee', defaultPath: AUDIO_WAV_PATHS.explode_bomb },
   { key: 'reload', label: 'Reload Senjata', group: 'Efek Aksi', defaultPath: AUDIO_WAV_PATHS.reload },
   { key: 'weapon_switch', label: 'Ganti Senjata', group: 'Efek Aksi', defaultPath: AUDIO_WAV_PATHS.weapon_switch },
   { key: 'footstep', label: 'Langkah Kaki', group: 'Efek Aksi', defaultPath: AUDIO_WAV_PATHS.footstep },

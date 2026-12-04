@@ -11,7 +11,6 @@ import {
   Mic,
   Users,
   Server,
-  Download,
   Play,
   Radar,
   Sparkles,
@@ -68,7 +67,6 @@ export function NetworkEntryScreen({
   const [sfxOn, setSfxOn] = useState(soundEngine.sfxEnabled);
   const [musicOn, setMusicOn] = useState(soundEngine.musicEnabled);
   const [voiceOn, setVoiceOn] = useState(soundEngine.voiceEnabled);
-  const [zipBusy, setZipBusy] = useState(false);
 
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
@@ -99,32 +97,6 @@ export function NetworkEntryScreen({
     void runNetworkDiscovery();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleDownloadZip = async () => {
-    soundEngine.playUiClick();
-    setZipBusy(true);
-    try {
-      const base = serverUrl ? serverUrl.replace(/\/+$/, '') : '';
-      const res = await fetch(`${base}/api/download-zip`);
-      const ctype = res.headers.get('content-type') || '';
-      if (!res.ok || !ctype.includes('application/zip')) {
-        throw new Error('Endpoint ZIP hanya aktif saat terhubung ke server.');
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'ar-fps-shooterz-project.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch {
-      // ignore when offline
-    } finally {
-      setZipBusy(false);
-    }
-  };
 
   const persistName = (val: string) => {
     setPlayerName(val);
@@ -272,16 +244,7 @@ export function NetworkEntryScreen({
             <span>IP Host</span>
           </button>
 
-          <button
-            type="button"
-            disabled={zipBusy}
-            onClick={handleDownloadZip}
-            className="hidden md:flex px-2.5 py-1 sm:py-1.5 rounded border border-emerald-600 bg-emerald-600/20 hover:bg-emerald-600/35 text-[11px] sm:text-xs font-semibold text-emerald-300 items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{zipBusy ? 'ZIP...' : '.ZIP'}</span>
-          </button>
-        </div>
+          </div>
       </header>
 
       {/* Optional LAN / Bluetooth PAN Host IP Override Bar */}

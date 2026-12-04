@@ -155,7 +155,7 @@ export function CustomAssetsModal({ onClose }: CustomAssetsModalProps) {
                 }`}
               >
                 <Box className="w-3.5 h-3.5" />
-                <span>Model 3D (11)</span>
+                <span>Model 3D (12)</span>
               </button>
               <button
                 type="button"
@@ -165,7 +165,7 @@ export function CustomAssetsModal({ onClose }: CustomAssetsModalProps) {
                 }`}
               >
                 <Music className="w-3.5 h-3.5" />
-                <span>Audio (18)</span>
+                <span>Audio (20)</span>
               </button>
             </div>
 
@@ -194,12 +194,12 @@ export function CustomAssetsModal({ onClose }: CustomAssetsModalProps) {
 
         {/* Body */}
         {tab === 'models' ? (
-          <div className="flex-1 relative flex flex-col p-3 min-h-0 overflow-hidden">
-            {/* Full-width model list — 3D preview is PiP bottom-right */}
-            <div className="flex flex-col min-h-0 flex-1">
+          <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-3 p-3 min-h-0 overflow-hidden">
+            {/* Left half: GLB list + custom buttons */}
+            <div className="flex flex-col min-h-0">
               <div className="flex items-center justify-between pb-2 shrink-0">
                 <span className="text-xs font-semibold text-slate-300">
-                  Seluruh Model 3D (Karakter Alpha/Bravo &amp; 9 Senjata)
+                  Model 3D (Karakter + 10 Senjata/Util)
                 </span>
                 <button
                   type="button"
@@ -294,20 +294,20 @@ export function CustomAssetsModal({ onClose }: CustomAssetsModalProps) {
               </div>
             </div>
 
-            {/* Picture-in-Picture style small 3D Preview (bottom-right) */}
-            <div className="absolute bottom-3 right-3 z-20 w-[130px] h-[150px] sm:w-[150px] sm:h-[170px] bg-[#0b0e16] border-2 border-amber-500/70 rounded-lg shadow-2xl shadow-black/70 flex flex-col overflow-hidden pointer-events-auto">
-              <div className="px-2 py-1 border-b border-slate-800 flex items-center justify-between text-[10px] shrink-0 bg-[#101520]">
-                <span className="font-display font-bold text-amber-400 truncate">3D Preview</span>
-                <span className="font-mono-num text-slate-400 truncate ml-1 max-w-[70px]">
-                  {previewTeam === 'left' ? 'A' : 'B'}·{previewWeapon}
+            {/* Right half: Live 3D Preview — never covers left controls */}
+            <div className="bg-[#0b0e16] border border-slate-800 rounded-lg flex flex-col overflow-hidden min-h-[180px] md:min-h-0">
+              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-xs shrink-0">
+                <span className="font-display font-bold text-amber-400">Live 3D Preview</span>
+                <span className="font-mono-num text-[11px] text-slate-400 truncate max-w-[55%]">
+                  {previewTeam === 'left' ? 'Alpha' : 'Bravo'} · {previewWeapon}
                 </span>
               </div>
-              <div className="flex-1 min-h-0 relative">
+              <div className="flex-1 min-h-0">
                 <LobbyCharacterPreview
                   key={`${previewTeam}-${previewWeapon}-${revision}`}
                   team={previewTeam}
                   weapon={previewWeapon}
-                  playerName="Preview"
+                  playerName="Preview Studio"
                 />
               </div>
             </div>

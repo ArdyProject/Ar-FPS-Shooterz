@@ -37,7 +37,7 @@ interface GameHudProps {
   onToggleLoadout: (open: boolean) => void;
   onOpenHudSettings: () => void;
   onSelectNextPrimary: (weapon: PrimaryWeaponId) => void;
-  onQuickSwitchSlot: (slot: 1 | 2) => void;
+  onQuickSwitchSlot: (slot: 1 | 2 | 3) => void;
   onReturnToLobby: () => void;
   onLeaveRoom: () => void;
 }
@@ -154,7 +154,10 @@ export function GameHud({
     hud.isAds &&
     (hud.primaryWeapon === 'sniper' || hud.primaryWeapon === 'sniper_semi') &&
     hud.activeSlot === 1;
-  const activeWeaponSpec = WEAPON_SPECS[hud.activeSlot === 2 ? 'kukri' : hud.primaryWeapon];
+  const activeWeaponSpec =
+    WEAPON_SPECS[
+      hud.activeSlot === 2 ? 'kukri' : hud.activeSlot === 3 ? 'bomb' : hud.primaryWeapon
+    ];
 
   const leftTeam = room.players.filter((p) => p.team === 'left').sort((a, b) => b.kills - a.kills);
   const rightTeam = room.players.filter((p) => p.team === 'right').sort((a, b) => b.kills - a.kills);
@@ -519,6 +522,22 @@ export function GameHud({
             </div>
             <div className="font-mono-num text-[10px] sm:text-[11px] text-slate-300 mt-0.5">Melee 2.7m</div>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onQuickSwitchSlot(3)}
+            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded border text-left transition-colors cursor-pointer ${
+              hud.activeSlot === 3
+                ? 'bg-[#0b0d11]/95 border-orange-500 text-white'
+                : 'bg-[#0b0d11]/80 border-slate-800 text-slate-400'
+            }`}
+          >
+            <div className="flex items-center gap-1 text-[10px] font-mono-num">
+              <span className="text-orange-400 font-bold">[3]</span>
+              <span>BOMB</span>
+            </div>
+            <div className="font-mono-num text-[10px] sm:text-[11px] text-slate-300 mt-0.5">AOE 9.5m</div>
+          </button>
         </div>
         <div className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num">
           {activeWeaponSpec.name} · Jarak {activeWeaponSpec.range}m · {hud.fps} FPS
@@ -647,7 +666,9 @@ export function GameHud({
             type="button"
             style={ctrlStyle('switchSlot')}
             onTouchStart={() => {
-              onQuickSwitchSlot(hud.activeSlot === 1 ? 2 : 1);
+              onQuickSwitchSlot(
+                hud.activeSlot === 1 ? 2 : hud.activeSlot === 2 ? 3 : 1
+              );
             }}
             className="pointer-events-auto absolute w-13 h-13 rounded-full bg-emerald-700/75 border border-emerald-400/60 text-[11px] font-bold text-white"
           >
@@ -708,7 +729,9 @@ export function GameHud({
             className="pointer-events-auto absolute w-20 h-20 rounded-full bg-amber-500/85 border-2 border-white text-xs font-display font-bold text-slate-950 flex flex-col items-center justify-center"
           >
             <Crosshair className="w-6 h-6" />
-            <span>{hud.activeSlot === 2 ? 'TEBAS' : 'TEMBAK'}</span>
+            <span>
+              {hud.activeSlot === 2 ? 'TEBAS' : hud.activeSlot === 3 ? 'LEMPAR' : 'TEMBAK'}
+            </span>
           </button>
         </>
       )}

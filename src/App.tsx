@@ -196,7 +196,7 @@ export default function App() {
     (
       prev: RoomState,
       shooterId: string,
-      slot: 1 | 2,
+      slot: 1 | 2 | 3,
       origin: [number, number, number],
       rays: Array<[number, number, number]>
     ): { nextRoom: RoomState; newKills: KillFeedItem[] } => {
@@ -206,7 +206,7 @@ export default function App() {
       const shooter = prev.players.find((p) => p.id === shooterId);
       if (!shooter || !shooter.alive) return { nextRoom: prev, newKills: [] };
 
-      const weaponId: WeaponId = slot === 2 ? 'kukri' : shooter.primaryWeapon;
+      const weaponId: WeaponId = slot === 2 ? 'kukri' : slot === 3 ? 'bomb' : shooter.primaryWeapon;
       const spec = WEAPON_SPECS[weaponId];
       const mapId = prev.settings.mapId;
       const victimDamage = new Map<string, { total: number; headshot: boolean }>();
@@ -219,7 +219,38 @@ export default function App() {
 
       let sawOutOfRange = false;
 
-      for (const ray of rays.slice(0, spec.pellets)) {
+      // —— EXPLOSIVE BOMB AOE ——
+      if (weaponId === 'bomb') {
+        const dir = rays[0] ?? [0, 0, -1];
+        const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+        const dx = dir[0] / len;
+        const dy = dir[1] / len;
+        const dz = dir[2] / len;
+        // Approximate landing ~0.85s flight / ~14m forward
+        const throwDist = Math.min(
+          14,
+          raycastMapDistance(origin[0], origin[1], origin[2], dx, dy, dz, 16, mapId)
+        );
+        const landX = origin[0] + dx * throwDist;
+        const landZ = origin[2] + dz * throwDist;
+        const landY = 0.2;
+        hits.push({ endPoint: [landX, landY, landZ] });
+
+        for (const target of prev.players) {
+          if (target.id === shooter.id || target.team === shooter.team || !target.alive) continue;
+          const dist = Math.hypot(target.x - landX, target.z - landZ);
+          if (dist > spec.range) continue;
+          const falloff =
+            dist <= spec.effectiveRange
+              ? 1
+              : Math.max(0.25, 1 - (dist - spec.effectiveRange) / (spec.range - spec.effectiveRange));
+          const dmg = Math.round(spec.damage * falloff);
+          const prevD = victimDamage.get(target.id);
+          if (!prevD || dmg > prevD.total) {
+            victimDamage.set(target.id, { total: dmg, headshot: false });
+          }
+        }
+      } else for (const ray of rays.slice(0, spec.pellets)) {
         const len = Math.hypot(ray[0], ray[1], ray[2]) || 1;
         const dx = ray[0] / len;
         const dy = ray[1] / len;
@@ -438,7 +469,7 @@ export default function App() {
                 health: 100,
                 respawnAt: null,
                 primaryWeapon: p.nextPrimaryWeapon,
-                activeSlot: 1 as 1 | 2,
+                activeSlot: 1 as 1 | 2 | 3,
                 x: sp.x,
                 y: sp.y,
                 z: sp.z,
@@ -497,7 +528,7 @@ export default function App() {
               health: 100,
               respawnAt: null,
               primaryWeapon: p.nextPrimaryWeapon,
-              activeSlot: 1 as 1 | 2,
+              activeSlot: 1 as 1 | 2 | 3,
               x: sp.x,
               y: sp.y,
               z: sp.z,
