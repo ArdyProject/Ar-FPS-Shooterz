@@ -32,7 +32,12 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
 const MAX_PER_TEAM = 8;
-const RESPAWN_DELAY_MS = 3500;
+/** Mati 1 → 3s, mati 2 → 6s, … mati 10+ → 30s */
+function calcRespawnDelayMs(deaths: number): number {
+  const n = Math.max(1, deaths | 0);
+  return Math.min(30_000, n * 3_000);
+}
+
 const ELIMINATION_NEXT_ROUND_MS = 3000; // 3 detik lanjut ronde berikutnya
 
 interface ConnectedClient {
@@ -502,6 +507,17 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
         room.players[0].ready = true;
       }
 
+      // Auto-balance: human dulu, lalu bot — gilir kiri/kanan
+      if (room.players.length > 1) {
+        const humans = room.players.filter((p) => !p.isBot);
+        const bots = room.players.filter((p) => p.isBot);
+        const ordered = [...humans, ...bots];
+        ordered.forEach((p, i) => {
+          p.team = i % 2 === 0 ? 'left' : 'right';
+        });
+        room.players = ordered;
+      }
+
       room.status = 'playing';
       room.teamScores = { left: 0, right: 0 };
       room.currentRound = 1;
@@ -772,7 +788,10 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
           victim.alive = false;
           victim.deaths += 1;
           victim.respawnAt =
-            room.settings.gameMode === 'deathmatch' ? Date.now() + RESPAWN_DELAY_MS : null;
+            room.settings.gameMode === 'deathmatch'
+              ? Date.now() + calcRespawnDelayMs(victim.deaths)
+              : null;
+
           shooter.kills += 1;
           room.teamScores[shooter.team] += 1;
 

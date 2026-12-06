@@ -724,26 +724,104 @@ export function GameHud({
         </>
       )}
 
-      {/* Respawn / Elimination Wait Overlay */}
+      {/* Death / Spectator overlay — kamera tetap jalan, countdown besar, weapon picker kecil */}
       {!hud.alive && room.status === 'playing' && room.roundPhase === 'fighting' && (
-        <div className="pointer-events-auto absolute inset-0 bg-black/75 flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-[#121620] border border-slate-700 rounded-lg p-3.5 sm:p-5 max-w-2xl w-full max-h-[92dvh] overflow-y-auto touch-pan-y text-center">
-            <Skull className="w-7 h-7 sm:w-9 sm:h-9 text-rose-500 mx-auto mb-1.5" />
-            <h2 className="font-display text-base sm:text-xl font-bold text-white">ANDA TERELIMINASI</h2>
-            <p className="text-[11px] sm:text-xs text-slate-300 mt-1">
-              {isElimination ? (
-                'Menunggu ronde selesai — Anda akan hidup kembali otomatis di ronde berikutnya.'
-              ) : (
-                <>
-                  Respawn otomatis dalam <strong className="text-amber-400 font-mono-num">{hud.respawnInSec}</strong> detik
-                </>
-              )}
-            </p>
-            <div className="mt-3 pt-2.5 border-t border-slate-800">
-              <div className="text-[11px] sm:text-xs text-slate-400 mb-2">
-                Pilih Senjata Utama untuk {isElimination ? 'Ronde Berikutnya' : 'Respawn Berikutnya'}:
+        <div className="pointer-events-none absolute inset-0 flex flex-col">
+          {/* Red death vignette */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(ellipse at center, transparent 30%, rgba(80,10,10,0.55) 100%)',
+              boxShadow: 'inset 0 0 120px rgba(127,29,29,0.5)'
+            }}
+          />
+
+          {/* Killer info + killcam / spectator banner */}
+          {(() => {
+            const myDeath = killFeed.find((k) => k.victimId === localId);
+            const inKillcam =
+              myDeath != null && Date.now() - myDeath.timestamp < 2600;
+            return (
+              <div className="relative z-10 mt-3 mx-auto flex flex-col items-center gap-1.5 px-2">
+                <div className="px-3 py-1 rounded bg-black/75 border border-slate-700 text-[11px] text-slate-200 font-display font-bold tracking-wide">
+                  {inKillcam
+                    ? 'KILLCAM · sudut pembunuh'
+                    : 'SPECTATOR · geser untuk lihat sekitar'}
+                </div>
+                {myDeath && (
+                  <div className="px-3 py-1.5 rounded-lg bg-rose-950/85 border border-rose-700/70 text-center shadow-lg">
+                    <div className="text-[10px] text-rose-300/90 uppercase tracking-wider">
+                      Dibunuh oleh
+                    </div>
+                    <div className="font-display font-bold text-sm sm:text-base text-white">
+                      {myDeath.killerName}
+                      {myDeath.headshot && (
+                        <span className="ml-1.5 text-[10px] font-bold text-amber-400">
+                          HEADSHOT
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-300 mt-0.5">
+                      {WEAPON_SPECS[myDeath.weapon]?.shortName ?? String(myDeath.weapon)}
+                      {' · '}
+                      <span
+                        className={
+                          myDeath.killerTeam === 'left' ? 'text-blue-400' : 'text-rose-400'
+                        }
+                      >
+                        {myDeath.killerTeam === 'left' ? 'Alpha' : 'Bravo'}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2">
+            );
+          })()}
+
+          {/* Big countdown center */}
+          <div className="relative z-10 flex-1 flex flex-col items-center justify-center pointer-events-none">
+            <Skull className="w-8 h-8 text-rose-500 mb-1 opacity-90" />
+            <div className="font-display text-sm sm:text-base font-bold text-white/90 tracking-widest">
+              ANDA TERELIMINASI
+            </div>
+            {isElimination ? (
+              <p className="text-[11px] text-slate-300 mt-1">Menunggu ronde selesai…</p>
+            ) : (
+              <>
+                <div className="mt-2 font-mono-num text-5xl sm:text-6xl font-bold text-amber-400 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]">
+                  {hud.respawnInSec}
+                </div>
+                <p className="text-[11px] text-slate-300 mt-1">
+                  RESPAWN · mati ke-{me?.deaths ?? 1} · max 30s
+                </p>
+                <div className="mt-2 w-40 h-1 rounded bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-amber-500 transition-all duration-200"
+                    style={{
+                      width: `${Math.max(
+                        0,
+                        Math.min(
+                          100,
+                          ((me?.respawnAt ? me.respawnAt - Date.now() : 0) /
+                            Math.max(1000, (me?.deaths ?? 1) * 3000)) *
+                            100
+                        )
+                      )}%`
+                    }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Bottom weapon picker — tidak block kamera penuh */}
+          <div className="relative z-10 pointer-events-auto px-2 pb-2.5 pt-1">
+            <div className="mx-auto max-w-lg bg-[#0b0d11]/90 border border-slate-700 rounded-lg p-2">
+              <div className="text-[10px] text-slate-400 mb-1.5 text-center">
+                Senjata saat respawn / ronde berikutnya
+              </div>
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1">
                 {PRIMARY_WEAPON_IDS.map((wid) => {
                   const selected = (me?.nextPrimaryWeapon ?? hud.nextPrimaryWeapon) === wid;
                   const spec = WEAPON_SPECS[wid];
@@ -755,20 +833,13 @@ export function GameHud({
                         soundEngine.playWeaponSwitch();
                         onSelectNextPrimary(wid);
                       }}
-                      className={`p-2 rounded border text-xs font-display font-bold cursor-pointer flex flex-col items-center gap-1 ${
+                      className={`py-1.5 px-0.5 rounded border text-[9px] sm:text-[10px] font-display font-bold cursor-pointer ${
                         selected
                           ? 'bg-amber-500 text-slate-950 border-amber-400'
-                          : 'bg-[#0b0d11] text-slate-200 border-slate-700 hover:border-slate-500'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
                       }`}
                     >
-                      <div
-                        className={`w-9 h-9 rounded bg-black/25 border flex items-center justify-center ${
-                          selected ? 'border-slate-900/40' : 'border-slate-700'
-                        }`}
-                      >
-                        <span className="text-[10px] leading-none">{spec.shortName}</span>
-                      </div>
-                      <span className="text-[10px] opacity-80">{spec.category.split(' ')[0]}</span>
+                      {spec.shortName}
                     </button>
                   );
                 })}
@@ -944,95 +1015,184 @@ export function GameHud({
         </div>
       )}
 
-      {/* Match Ended Winner Screen (Mobile Landscape Safe - Buttons Always Visible) */}
-      {room.status === 'ended' && (
-        <div className="pointer-events-auto absolute inset-0 bg-black/85 flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-[#121620] border border-slate-700 rounded-lg p-3 sm:p-5 max-w-2xl w-full max-h-[92dvh] flex flex-col overflow-hidden text-center">
-            <div className="shrink-0">
-              <div className="flex items-center justify-center gap-2 mb-0.5">
-                <Award className="w-6 h-6 sm:w-9 sm:h-9 text-amber-400 shrink-0" />
-                <h2 className="font-display text-base sm:text-2xl font-bold text-white">
+      {/* Match Result Screen */}
+      {room.status === 'ended' && (() => {
+        const ranked = [...room.players].sort((a, b) => {
+          if (b.kills !== a.kills) return b.kills - a.kills;
+          return a.deaths - b.deaths;
+        });
+        const mvp = ranked[0] ?? null;
+        const myRank = ranked.findIndex((p) => p.id === localId) + 1;
+        const reasonLabel =
+          room.winReason === 'round_limit'
+            ? `Eliminasi · ${room.settings.roundLimit} ronde selesai`
+            : room.winReason === 'kill_limit'
+              ? `Deathmatch · batas ${room.settings.killLimit} kill`
+              : 'Waktu habis · skor tertinggi menang';
+
+        return (
+          <div className="pointer-events-auto absolute inset-0 bg-black/88 flex items-center justify-center p-2 sm:p-4 z-30">
+            <div className="bg-gradient-to-b from-[#151b28] to-[#0b0e16] border border-slate-700/90 rounded-xl p-3 sm:p-5 max-w-2xl w-full max-h-[94dvh] flex flex-col overflow-hidden shadow-2xl">
+              {/* Header */}
+              <div className="shrink-0 text-center">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-300 mb-1.5">
+                  <Trophy className="w-3 h-3" /> MATCH RESULT
+                </div>
+                <h2 className="font-display text-lg sm:text-2xl font-bold text-white leading-tight">
                   {room.winner === 'left'
-                    ? 'TIM KIRI (ALPHA) MENANG!'
+                    ? 'ALPHA MENANG'
                     : room.winner === 'right'
-                      ? 'TIM KANAN (BRAVO) MENANG!'
-                      : 'PERTANDINGAN SERI!'}
+                      ? 'BRAVO MENANG'
+                      : 'HASIL SERI'}
                 </h2>
-              </div>
-              <p className="text-[11px] sm:text-xs text-slate-400">
-                {room.winReason === 'round_limit'
-                  ? `Mode Eliminasi ${room.settings.roundLimit} Ronde Selesai`
-                  : room.winReason === 'kill_limit'
-                    ? `Batas ${room.settings.killLimit} Kill tercapai`
-                    : 'Waktu habis — Pemenang ditentukan oleh skor tertinggi'}
-              </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">{reasonLabel}</p>
 
-              <div className="flex items-center justify-center gap-6 sm:gap-10 my-2 sm:my-3 py-1.5 sm:py-2.5 bg-[#0b0d11] rounded border border-slate-800">
-                <div>
-                  <div className="text-[10px] sm:text-xs text-blue-400 font-display font-bold">ALPHA</div>
-                  <div className="font-mono-num text-xl sm:text-3xl font-bold text-white">{leftDisplayScore}</div>
-                  {isElimination && (
-                    <div className="text-[10px] text-slate-400">{room.teamScores.left} Kill</div>
-                  )}
+                {/* Team scores */}
+                <div className="flex items-center justify-center gap-5 sm:gap-8 my-2.5 py-2 bg-[#0a0d14] rounded-lg border border-slate-800">
+                  <div className={room.winner === 'left' ? 'opacity-100' : 'opacity-70'}>
+                    <div className="text-[10px] text-blue-400 font-display font-bold tracking-wide">
+                      ALPHA
+                    </div>
+                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
+                      {leftDisplayScore}
+                    </div>
+                    {isElimination && (
+                      <div className="text-[10px] text-slate-500">{room.teamScores.left} kills</div>
+                    )}
+                  </div>
+                  <div className="text-slate-600 font-display text-sm">VS</div>
+                  <div className={room.winner === 'right' ? 'opacity-100' : 'opacity-70'}>
+                    <div className="text-[10px] text-rose-400 font-display font-bold tracking-wide">
+                      BRAVO
+                    </div>
+                    <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white">
+                      {rightDisplayScore}
+                    </div>
+                    {isElimination && (
+                      <div className="text-[10px] text-slate-500">{room.teamScores.right} kills</div>
+                    )}
+                  </div>
                 </div>
-                <div className="text-slate-600 font-display text-sm sm:text-lg">VS</div>
-                <div>
-                  <div className="text-[10px] sm:text-xs text-rose-400 font-display font-bold">BRAVO</div>
-                  <div className="font-mono-num text-xl sm:text-3xl font-bold text-white">{rightDisplayScore}</div>
-                  {isElimination && (
-                    <div className="text-[10px] text-slate-400">{room.teamScores.right} Kill</div>
-                  )}
-                </div>
+
+                {/* MVP card */}
+                {mvp && (
+                  <div className="flex items-center justify-center gap-2 mb-2 px-2 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/35">
+                    <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div className="text-left min-w-0">
+                      <div className="text-[9px] text-amber-400/90 font-bold tracking-wider">
+                        MVP
+                      </div>
+                      <div className="text-xs sm:text-sm font-display font-bold text-white truncate">
+                        {mvp.name}
+                        <span className="ml-1.5 font-mono-num font-normal text-slate-400">
+                          {mvp.kills}/{mvp.deaths}
+                          {mvp.deaths > 0
+                            ? ` · ${(mvp.kills / mvp.deaths).toFixed(1)} K/D`
+                            : mvp.kills > 0
+                              ? ' · Perfect'
+                              : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
 
-            <div className="flex-1 min-h-[72px] overflow-y-auto touch-pan-y text-left bg-[#0b0d11] border border-slate-800 rounded p-2 sm:p-3 mb-2.5 sm:mb-3">
-              <table className="w-full text-[11px] sm:text-xs">
-                <thead>
-                  <tr className="text-slate-500">
-                    <th className="py-1">Pemain</th>
-                    <th className="py-1">Tim</th>
-                    <th className="py-1 text-right">Kill</th>
-                    <th className="py-1 text-right">Death</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...room.players]
-                    .sort((a, b) => b.kills - a.kills)
-                    .map((p) => (
-                      <tr key={p.id} className="text-slate-200 border-t border-slate-900">
-                        <td className="py-1 font-medium">{p.name}</td>
-                        <td className={p.team === 'left' ? 'text-blue-400' : 'text-rose-400'}>
-                          {p.team === 'left' ? 'Alpha' : 'Bravo'}
-                        </td>
-                        <td className="py-1 text-right font-mono-num">{p.kills}</td>
-                        <td className="py-1 text-right font-mono-num">{p.deaths}</td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
+              {/* Scoreboard */}
+              <div className="flex-1 min-h-0 overflow-y-auto touch-pan-y text-left bg-[#0a0d14] border border-slate-800 rounded-lg p-2 mb-2.5">
+                <table className="w-full text-[11px] sm:text-xs">
+                  <thead>
+                    <tr className="text-slate-500 border-b border-slate-800">
+                      <th className="py-1 pl-1 text-left w-6">#</th>
+                      <th className="py-1 text-left">Pemain</th>
+                      <th className="py-1 text-left">Tim</th>
+                      <th className="py-1 text-right">K</th>
+                      <th className="py-1 text-right">D</th>
+                      <th className="py-1 text-right pr-1">K/D</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ranked.map((p, i) => {
+                      const kd =
+                        p.deaths > 0
+                          ? (p.kills / p.deaths).toFixed(2)
+                          : p.kills > 0
+                            ? '∞'
+                            : '0';
+                      const isMe = p.id === localId;
+                      const isMvp = mvp?.id === p.id;
+                      return (
+                        <tr
+                          key={p.id}
+                          className={`border-t border-slate-900/80 ${
+                            isMe ? 'bg-amber-500/10' : ''
+                          }`}
+                        >
+                          <td className="py-1.5 pl-1 font-mono-num text-slate-500">
+                            {isMvp ? (
+                              <span className="text-amber-400">★</span>
+                            ) : (
+                              i + 1
+                            )}
+                          </td>
+                          <td className="py-1.5 font-medium text-slate-100">
+                            {p.name}
+                            {p.isBot && (
+                              <span className="ml-1 text-[9px] text-cyan-500">BOT</span>
+                            )}
+                            {isMe && (
+                              <span className="ml-1 text-[9px] text-amber-400">YOU</span>
+                            )}
+                          </td>
+                          <td
+                            className={
+                              p.team === 'left' ? 'text-blue-400' : 'text-rose-400'
+                            }
+                          >
+                            {p.team === 'left' ? 'Alpha' : 'Bravo'}
+                          </td>
+                          <td className="py-1.5 text-right font-mono-num text-white">
+                            {p.kills}
+                          </td>
+                          <td className="py-1.5 text-right font-mono-num text-slate-400">
+                            {p.deaths}
+                          </td>
+                          <td className="py-1.5 text-right pr-1 font-mono-num text-slate-300">
+                            {kd}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {myRank > 0 && (
+                  <p className="text-[10px] text-slate-500 mt-1.5 text-center">
+                    Peringkat kamu: #{myRank} dari {ranked.length}
+                  </p>
+                )}
+              </div>
 
-            <div className="shrink-0 flex flex-wrap items-center justify-center gap-2.5 pt-0.5">
-              <button
-                type="button"
-                onClick={onReturnToLobby}
-                className="px-4 sm:px-5 py-2 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Kembali ke Lobby</span>
-              </button>
-              <button
-                type="button"
-                onClick={onLeaveRoom}
-                className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm cursor-pointer"
-              >
-                Keluar Room
-              </button>
+              <div className="shrink-0 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={onReturnToLobby}
+                  className="px-4 sm:px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  Kembali ke Lobby
+                </button>
+                <button
+                  type="button"
+                  onClick={onLeaveRoom}
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs sm:text-sm cursor-pointer"
+                >
+                  Keluar Room
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

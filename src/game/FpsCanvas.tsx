@@ -78,6 +78,14 @@ interface FpsCanvasProps {
   localHitConfirmRef: React.MutableRefObject<'none' | 'body' | 'head'>;
   localRangeWarningRef: React.MutableRefObject<string | null>;
   localDamageFlashRef: React.MutableRefObject<number>;
+  lastDeathRef?: React.MutableRefObject<{
+    killerId: string;
+    killerName: string;
+    killerTeam: 'left' | 'right';
+    weapon: string;
+    headshot: boolean;
+    at: number;
+  } | null>;
 }
 
 const _forward = new THREE.Vector3();
@@ -112,7 +120,8 @@ export function FpsCanvas({
   remoteShotRef,
   localHitConfirmRef,
   localRangeWarningRef,
-  localDamageFlashRef
+  localDamageFlashRef,
+  lastDeathRef
 }: FpsCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<RoomState>(room);
@@ -351,10 +360,12 @@ export function FpsCanvas({
     let lastMouseY = 0;
 
     const onMouseMove = (e: MouseEvent) => {
-      if (overlayOpenRef.current || !localState.alive) return;
+      if (overlayOpenRef.current) return;
+      // Mati tetap boleh look (spectator free-look)
       const isSniperWeapon =
         localState.primaryWeapon === 'sniper' || localState.primaryWeapon === 'sniper_semi';
-      const sens = mouseDownRight && isSniperWeapon ? 0.0009 : 0.0022;
+      const sens =
+        localState.alive && mouseDownRight && isSniperWeapon ? 0.0009 : 0.0022;
       if (pointerLocked) {
         localState.yaw -= e.movementX * sens;
         localState.pitch = THREE.MathUtils.clamp(
@@ -636,11 +647,13 @@ export function FpsCanvas({
         localState.ammo = WEAPON_SPECS[localState.primaryWeapon].magSize;
       }
 
-      if (!overlayOpenRef.current && localState.alive) {
+      // Look: hidup = normal; mati = spectator free-look (tetap boleh geser)
+      if (!overlayOpenRef.current) {
         if (ti.lookDeltaX !== 0 || ti.lookDeltaY !== 0) {
           const isSniperWeapon =
             localState.primaryWeapon === 'sniper' || localState.primaryWeapon === 'sniper_semi';
-          const touchSens = ti.ads && isSniperWeapon ? 0.0022 : 0.0042;
+          const touchSens =
+            localState.alive && ti.ads && isSniperWeapon ? 0.0022 : 0.0042;
           localState.yaw -= ti.lookDeltaX * touchSens;
           localState.pitch = THREE.MathUtils.clamp(
             localState.pitch - ti.lookDeltaY * touchSens * 0.88,
@@ -742,9 +755,85 @@ export function FpsCanvas({
         );
         camera.rotation.z = 0;
       } else {
-        camera.position.set(localState.x, 0.45, localState.z);
+        // —— Death cam: 2.6s pertama = killcam (lihat dari sisi killer), lalu spectator teammate ——
         camera.rotation.order = 'YXZ';
-        camera.rotation.z = THREE.MathUtils.damp(camera.rotation.z, 0.42, 6, dt);
+        camera.rotation.z = THREE.MathUtils.damp(camera.rotation.z, 0, 8, dt);
+        const deathInfo = lastDeathRef?.current ?? null;
+        const killcamActive =
+          deathInfo != null && Date.now() - deathInfo.at < 2600;
+
+        if (killcamActive) {
+          const killer = curRoom.players.find((p) => p.id === deathInfo.killerId);
+          if (killer) {
+            const eyeY = killer.isCrouching ? 1.2 : 1.55;
+            // Kamera sedikit di belakang bahu killer, menghadap ke posisi kematian
+            const kx = killer.x;
+            const kz = killer.z;
+            const dx = localState.x - kx;
+            const dz = localState.z - kz;
+            const dist = Math.hypot(dx, dz) || 1;
+            const back = 1.35;
+            const camX = kx - (dx / dist) * back;
+            const camZ = kz - (dz / dist) * back;
+            camera.position.x = THREE.MathUtils.damp(camera.position.x, camX, 10, dt);
+            camera.position.y = THREE.MathUtils.damp(
+              camera.position.y,
+              killer.y + eyeY + 0.15,
+              10,
+              dt
+            );
+            camera.position.z = THREE.MathUtils.damp(camera.position.z, camZ, 10, dt);
+            // Look at corpse
+            const lookY = localState.y + 1.0;
+            const lookDx = localState.x - camera.position.x;
+            const lookDy = lookY - camera.position.y;
+            const lookDz = localState.z - camera.position.z;
+            const lookYaw = Math.atan2(-lookDx, -lookDz);
+            const lookPitch = Math.atan2(
+              lookDy,
+              Math.hypot(lookDx, lookDz) || 1
+            );
+            camera.rotation.y = lookYaw;
+            camera.rotation.x = THREE.MathUtils.clamp(lookPitch, -0.9, 0.6);
+          } else {
+            camera.position.x = THREE.MathUtils.damp(camera.position.x, localState.x, 6, dt);
+            camera.position.y = THREE.MathUtils.damp(camera.position.y, localState.y + 1.6, 6, dt);
+            camera.position.z = THREE.MathUtils.damp(camera.position.z, localState.z, 6, dt);
+            camera.rotation.y = localState.yaw;
+            camera.rotation.x = THREE.MathUtils.clamp(localState.pitch, -1.2, 0.5);
+          }
+        } else {
+          // Spectator: ikuti teammate hidup terdekat
+          const meTeam = me?.team;
+          const mates = curRoom.players.filter(
+            (p) => p.id !== localId && p.team === meTeam && p.alive
+          );
+          let target = mates[0] ?? null;
+          if (mates.length > 1) {
+            let best = Infinity;
+            for (const m of mates) {
+              const d = Math.hypot(m.x - localState.x, m.z - localState.z);
+              if (d < best) {
+                best = d;
+                target = m;
+              }
+            }
+          }
+          if (target) {
+            const eyeY = target.isCrouching ? 1.15 : 1.55;
+            camera.position.x = THREE.MathUtils.damp(camera.position.x, target.x, 8, dt);
+            camera.position.y = THREE.MathUtils.damp(camera.position.y, target.y + eyeY, 8, dt);
+            camera.position.z = THREE.MathUtils.damp(camera.position.z, target.z, 8, dt);
+            camera.rotation.y = localState.yaw;
+            camera.rotation.x = THREE.MathUtils.clamp(localState.pitch, -1.4, 1.4);
+          } else {
+            camera.position.x = THREE.MathUtils.damp(camera.position.x, localState.x, 6, dt);
+            camera.position.y = THREE.MathUtils.damp(camera.position.y, localState.y + 1.8, 6, dt);
+            camera.position.z = THREE.MathUtils.damp(camera.position.z, localState.z, 6, dt);
+            camera.rotation.y = localState.yaw;
+            camera.rotation.x = THREE.MathUtils.clamp(localState.pitch, -1.2, 0.6);
+          }
+        }
       }
 
       const isSniperScoped =
@@ -761,46 +850,120 @@ export function FpsCanvas({
         camera.updateProjectionMatrix();
       }
 
-      // Rich First-Person Viewmodel Animation (Walk Sway, Sprint Tilt, Reload Dip, Draw Raise, Slash)
+      // First-Person Viewmodel — sway lebih mulus (gun & melee)
       fpRig.root.visible = localState.alive && !isSniperScoped;
-      const swayX = isMoving ? Math.cos(elapsed * (isSprinting ? 10 : 7)) * 0.012 : Math.cos(elapsed * 1.4) * 0.002;
-      const swayY = isMoving ? Math.abs(Math.sin(elapsed * (isSprinting ? 10 : 7))) * 0.012 : Math.sin(elapsed * 2.0) * 0.002;
+      const isMelee = localState.activeSlot === 2;
+      const swaySpeed = isSprinting ? 8.5 : isMoving ? 6.2 : 1.35;
+      const swayAmp = isSprinting ? 0.014 : isMoving ? 0.009 : 0.0022;
+      const swayX = Math.cos(elapsed * swaySpeed) * swayAmp;
+      const swayY = Math.abs(Math.sin(elapsed * swaySpeed * 0.92)) * swayAmp * 0.85;
       const reloadPhase = localState.isReloading
-        ? Math.sin(((nowMs - localState.reloadStartAt) / Math.max(1, localState.reloadEndAt - localState.reloadStartAt)) * Math.PI)
+        ? Math.sin(
+            ((nowMs - localState.reloadStartAt) /
+              Math.max(1, localState.reloadEndAt - localState.reloadStartAt)) *
+              Math.PI
+          )
         : 0;
 
       const targetPivotX =
-        (isAds ? 0.0 : localState.activeSlot === 2 ? 0.24 : 0.17) +
-        (isSprinting && isMoving && !isAds ? -0.06 : 0) +
+        (isAds ? 0.0 : isMelee ? 0.22 : 0.16) +
+        (isSprinting && isMoving && !isAds ? -0.05 : 0) +
         swayX;
       const targetPivotY =
-        (isAds ? -0.095 : localState.activeSlot === 2 ? -0.18 : -0.13) -
-        reloadPhase * 0.16 -
-        localState.drawAnim * 0.16 -
+        (isAds ? -0.09 : isMelee ? -0.17 : -0.125) -
+        reloadPhase * 0.14 -
+        localState.drawAnim * 0.14 -
         swayY;
-      const targetPivotZ =
-        (localState.activeSlot === 2 ? -0.38 : -0.42) + localState.recoilKickZ;
+      const targetPivotZ = (isMelee ? -0.36 : -0.41) + localState.recoilKickZ * 0.85;
 
-      fpRig.weaponPivot.position.x = THREE.MathUtils.damp(fpRig.weaponPivot.position.x, targetPivotX, 16, dt);
-      fpRig.weaponPivot.position.y = THREE.MathUtils.damp(fpRig.weaponPivot.position.y, targetPivotY, 16, dt);
-      fpRig.weaponPivot.position.z = THREE.MathUtils.damp(fpRig.weaponPivot.position.z, targetPivotZ, 18, dt);
+      // Damping lebih lembut biar transisi senjata/melee tidak kaku
+      const dampPos = isMelee ? 11 : 13;
+      fpRig.weaponPivot.position.x = THREE.MathUtils.damp(
+        fpRig.weaponPivot.position.x,
+        targetPivotX,
+        dampPos,
+        dt
+      );
+      fpRig.weaponPivot.position.y = THREE.MathUtils.damp(
+        fpRig.weaponPivot.position.y,
+        targetPivotY,
+        dampPos,
+        dt
+      );
+      fpRig.weaponPivot.position.z = THREE.MathUtils.damp(
+        fpRig.weaponPivot.position.z,
+        targetPivotZ,
+        15,
+        dt
+      );
 
-      if (localState.activeSlot === 2) {
-        fpRig.weaponPivot.rotation.z = localState.kukriSwing * 1.2;
-        fpRig.weaponPivot.rotation.x = -localState.kukriSwing * 0.95 - localState.drawAnim * 0.4;
-        fpRig.weaponPivot.rotation.y = localState.kukriSwing * 0.45;
+      if (isMelee) {
+        const swing = localState.kukriSwing;
+        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.z,
+          swing * 1.05,
+          14,
+          dt
+        );
+        fpRig.weaponPivot.rotation.x = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.x,
+          -swing * 0.85 - localState.drawAnim * 0.35,
+          14,
+          dt
+        );
+        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.y,
+          swing * 0.38,
+          14,
+          dt
+        );
       } else if (localState.isReloading) {
-        fpRig.weaponPivot.rotation.z = reloadPhase * 0.62;
-        fpRig.weaponPivot.rotation.x = -reloadPhase * 0.35;
-        fpRig.weaponPivot.rotation.y = reloadPhase * 0.28;
+        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.z,
+          reloadPhase * 0.55,
+          12,
+          dt
+        );
+        fpRig.weaponPivot.rotation.x = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.x,
+          -reloadPhase * 0.3,
+          12,
+          dt
+        );
+        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.y,
+          reloadPhase * 0.24,
+          12,
+          dt
+        );
       } else if (isSprinting && isMoving && !isAds) {
-        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.z, 0.22, 12, dt);
-        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.y, 0.44, 12, dt);
-        fpRig.weaponPivot.rotation.x = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.x, -0.12, 12, dt);
+        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.z,
+          0.18,
+          10,
+          dt
+        );
+        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.y,
+          0.36,
+          10,
+          dt
+        );
+        fpRig.weaponPivot.rotation.x = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.x,
+          -0.1,
+          10,
+          dt
+        );
       } else {
-        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.z, 0, 14, dt);
-        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.y, 0, 14, dt);
-        fpRig.weaponPivot.rotation.x = localState.recoilKickZ * 1.8 - localState.drawAnim * 0.45;
+        fpRig.weaponPivot.rotation.z = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.z, 0, 12, dt);
+        fpRig.weaponPivot.rotation.y = THREE.MathUtils.damp(fpRig.weaponPivot.rotation.y, 0, 12, dt);
+        fpRig.weaponPivot.rotation.x = THREE.MathUtils.damp(
+          fpRig.weaponPivot.rotation.x,
+          localState.recoilKickZ * 1.5 - localState.drawAnim * 0.4,
+          14,
+          dt
+        );
       }
 
       const mfMat = fpRig.muzzleFlash.material as THREE.MeshBasicMaterial;
@@ -866,6 +1029,41 @@ export function FpsCanvas({
           p.pitch,
           p.alive
         );
+
+        // Glow biru = tim sendiri, merah = musuh
+        const localTeam = me?.team;
+        const isAlly = localTeam != null && p.team === localTeam;
+        let glow = actor.rig.root.userData.teamGlow as THREE.PointLight | undefined;
+        if (!glow) {
+          glow = new THREE.PointLight(isAlly ? 0x3b82f6 : 0xef4444, 0.85, 4.5, 2);
+          glow.position.set(0, 1.35, 0);
+          actor.rig.root.add(glow);
+          // Soft sprite ring
+          const ringGeo = new THREE.RingGeometry(0.28, 0.38, 24);
+          const ringMat = new THREE.MeshBasicMaterial({
+            color: isAlly ? 0x60a5fa : 0xf87171,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          });
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.y = 0.05;
+          actor.rig.root.add(ring);
+          actor.rig.root.userData.teamGlow = glow;
+          actor.rig.root.userData.teamRing = ring;
+        } else {
+          glow.color.setHex(isAlly ? 0x3b82f6 : 0xef4444);
+          glow.intensity = p.alive ? 0.9 : 0.15;
+          const ring = actor.rig.root.userData.teamRing as THREE.Mesh | undefined;
+          if (ring) {
+            const mat = ring.material as THREE.MeshBasicMaterial;
+            mat.color.setHex(isAlly ? 0x60a5fa : 0xf87171);
+            mat.opacity = p.alive ? 0.55 : 0.12;
+            ring.visible = p.alive;
+          }
+        }
       }
       for (const [rid, actor] of remoteActors.entries()) {
         if (!activeRemoteIds.has(rid)) {

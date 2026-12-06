@@ -6,6 +6,16 @@ export type BotDifficulty = 'normal' | 'jago';
 /** Base player health — higher = lebih tahan tembakan */
 export const MAX_HEALTH = 160;
 
+/**
+ * Respawn delay (ms) setelah mati ke-N.
+ * Mati 1 → 3s, mati 2 → 6s, ... mati 10+ → 30s (cap).
+ * `deaths` = jumlah kematian setelah increment.
+ */
+export function calcRespawnDelayMs(deaths: number): number {
+  const n = Math.max(1, deaths | 0);
+  return Math.min(30_000, n * 3_000);
+}
+
 export type PrimaryWeaponId =
   | 'shotgun'
   | 'shotgun_auto'

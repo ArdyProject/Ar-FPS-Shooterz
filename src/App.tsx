@@ -4,6 +4,7 @@ import {
   MAX_HEALTH,
   PRIMARY_WEAPON_IDS,
   WEAPON_SPECS,
+  calcRespawnDelayMs,
   type BotDifficulty,
   type ClientMessage,
   type KillFeedItem,
@@ -94,6 +95,18 @@ function buildOfflineBots(
   return bots;
 }
 
+/** Ratakan jumlah pemain kiri/kanan (human prioritized tetap, bot diisi sisa). */
+function autoBalanceTeams(players: PlayerState[]): PlayerState[] {
+  if (players.length <= 1) return players;
+  const humans = players.filter((p) => !p.isBot);
+  const bots = players.filter((p) => p.isBot);
+  const ordered = [...humans, ...bots];
+  return ordered.map((p, i) => ({
+    ...p,
+    team: (i % 2 === 0 ? 'left' : 'right') as TeamId
+  }));
+}
+
 export default function App() {
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('mb_server_url') || '');
   const [connected, setConnected] = useState(false);
@@ -108,6 +121,8 @@ export default function App() {
   const [loadoutOpen, setLoadoutOpen] = useState(false);
   const [hudSettingsOpen, setHudSettingsOpen] = useState(false);
   const [startupLoading, setStartupLoading] = useState(true);
+  /** Loading map overlay saat match mulai */
+  const [mapLoading, setMapLoading] = useState<{ mapName: string; until: number } | null>(null);
   const [devInfoOpen, setDevInfoOpen] = useState(false);
   const [customAssetsOpen, setCustomAssetsOpen] = useState(false);
   const [assetVersion, setAssetVersion] = useState(0);
@@ -154,6 +169,15 @@ export default function App() {
   >([]);
   const localHitConfirmRef = useRef<'none' | 'body' | 'head'>('none');
   const localRangeWarningRef = useRef<string | null>(null);
+  /** Info kematian terakhir local player — untuk HUD + killcam */
+  const lastDeathRef = useRef<{
+    killerId: string;
+    killerName: string;
+    killerTeam: TeamId;
+    weapon: WeaponId;
+    headshot: boolean;
+    at: number;
+  } | null>(null);
   const localDamageFlashRef = useRef<number>(0);
 
   const touchInputRef = useRef<TouchInputState>({
@@ -188,6 +212,13 @@ export default function App() {
   useEffect(() => {
     void initCustomAssetsStore().then(() => setAssetVersion((v) => v + 1));
   }, []);
+
+  useEffect(() => {
+    if (!mapLoading) return;
+    const remain = Math.max(0, mapLoading.until - Date.now());
+    const t = window.setTimeout(() => setMapLoading(null), remain);
+    return () => window.clearTimeout(t);
+  }, [mapLoading]);
 
   useEffect(() => {
     fetchNetworkInfo(serverUrl);
@@ -359,7 +390,10 @@ export default function App() {
         if (victim.health <= 0) {
           victim.alive = false;
           victim.deaths += 1;
-          victim.respawnAt = prev.settings.gameMode === 'deathmatch' ? now + 3500 : null;
+          victim.respawnAt =
+            prev.settings.gameMode === 'deathmatch'
+              ? now + calcRespawnDelayMs(victim.deaths)
+              : null;
           shooterRef.kills += 1;
           teamScores[shooterRef.team] += 1;
 
@@ -380,6 +414,16 @@ export default function App() {
             headshot: info.headshot,
             timestamp: now
           });
+          if (vid === localIdRef.current) {
+            lastDeathRef.current = {
+              killerId: shooterRef.id,
+              killerName: shooterRef.name,
+              killerTeam: shooterRef.team,
+              weapon: weaponId,
+              headshot: info.headshot,
+              at: now
+            };
+          }
         }
       }
 
@@ -734,6 +778,12 @@ export default function App() {
                   : 'Offline combat started.'
               );
               setKillFeed([]);
+              setLoadoutOpen(false);
+              setScoreboardOpen(false);
+              // Loading map screen ~2.6s
+              setMapLoading({ mapName: mapDef.name, until: Date.now() + 2600 });
+              // Auto-balance tim sebelum spawn
+              const balanced = autoBalanceTeams(prev.players);
               let lIdx = 0;
               let rIdx = 0;
               return {
@@ -748,7 +798,7 @@ export default function App() {
                 lastRoundWinner: null,
                 winner: null,
                 winReason: null,
-                players: prev.players.map((p) => {
+                players: balanced.map((p) => {
                   const idx = p.team === 'left' ? lIdx++ : rIdx++;
                   const sp = mapDef.spawns[p.team][idx % mapDef.spawns[p.team].length];
                   return {
@@ -836,6 +886,8 @@ export default function App() {
                   setKillFeed([]);
                   setScoreboardOpen(false);
                   setLoadoutOpen(false);
+                  const mapDef = getMapDef(msg.room.settings.mapId);
+                  setMapLoading({ mapName: mapDef.name, until: Date.now() + 2600 });
                   soundEngine.startMusic('combat');
                   soundEngine.announceVoice(
                     msg.room.settings.gameMode === 'elimination'
@@ -909,6 +961,16 @@ export default function App() {
               break;
             case 'player_killed':
               setKillFeed((prev) => [msg.kill, ...prev].slice(0, 6));
+              if (msg.kill.victimId === localIdRef.current) {
+                lastDeathRef.current = {
+                  killerId: msg.kill.killerId,
+                  killerName: msg.kill.killerName,
+                  killerTeam: msg.kill.killerTeam,
+                  weapon: msg.kill.weapon,
+                  headshot: msg.kill.headshot,
+                  at: msg.kill.timestamp || Date.now()
+                };
+              }
               if (msg.kill.killerId === localIdRef.current) {
                 soundEngine.playKillConfirm();
                 if (msg.kill.headshot) {
@@ -1203,12 +1265,29 @@ export default function App() {
         />
       ) : (
         <>
+          {/* Loading Map Screen */}
+          {mapLoading && (
+            <div className="fixed inset-0 z-[60] bg-[#06080c] flex flex-col items-center justify-center gap-3">
+              <div className="w-10 h-10 border-2 border-amber-500/30 border-t-amber-400 rounded-full animate-spin" />
+              <div className="font-display font-bold text-lg sm:text-xl text-white tracking-wide">
+                LOADING MAP
+              </div>
+              <div className="text-amber-300 font-mono-num text-sm">{mapLoading.mapName}</div>
+              <div className="text-[11px] text-slate-500 mt-1">Menyiapkan arena & spawn…</div>
+            </div>
+          )}
           <FpsCanvas
             key={`fps-${room.code}-${assetVersion}`}
             room={room}
             localId={localId}
             touchInputRef={touchInputRef}
-            isOverlayOpen={scoreboardOpen || loadoutOpen || hudSettingsOpen || room.status === 'ended'}
+            isOverlayOpen={
+              scoreboardOpen ||
+              loadoutOpen ||
+              hudSettingsOpen ||
+              room.status === 'ended' ||
+              !!mapLoading
+            }
             onHudUpdate={setHud}
             onSendMove={(payload) => sendMsg({ type: 'player_move', ...payload })}
             onSendFire={(slot, origin, rays) =>
@@ -1221,6 +1300,7 @@ export default function App() {
             localHitConfirmRef={localHitConfirmRef}
             localRangeWarningRef={localRangeWarningRef}
             localDamageFlashRef={localDamageFlashRef}
+            lastDeathRef={lastDeathRef}
           />
           <GameHud
             room={room}

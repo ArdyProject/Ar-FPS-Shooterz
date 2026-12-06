@@ -519,9 +519,30 @@ export function RoomLobby({
                   >
                     Eliminasi
                   </button>
-                  <div className="w-px h-4 bg-slate-700 mx-0.5" />
+                </div>
+
+                {/* Map Preview Cards */}
+                <div className="grid grid-cols-3 gap-1.5">
                   {MAP_LIST.map((m) => {
                     const active = mapId === m.id;
+                    const themeStyle =
+                      m.theme === 'burning_hall'
+                        ? 'from-orange-950/90 via-stone-900 to-stone-950'
+                        : m.theme === 'crackdown'
+                          ? 'from-slate-800 via-zinc-900 to-slate-950'
+                          : 'from-amber-950/80 via-stone-900 to-[#1a1510]';
+                    const accent =
+                      m.theme === 'burning_hall'
+                        ? 'border-orange-500/70'
+                        : m.theme === 'crackdown'
+                          ? 'border-sky-500/60'
+                          : 'border-amber-600/60';
+                    const tags =
+                      m.id === 'mansion'
+                        ? ['CQB', 'Labirin']
+                        : m.id === 'burning_hall'
+                          ? ['Duel', 'Simetris']
+                          : ['Sniper', 'Urban'];
                     return (
                       <button
                         key={m.id}
@@ -530,13 +551,45 @@ export function RoomLobby({
                           setMapId(m.id);
                           commitSettings(gameMode, m.id, Number(botCountInput));
                         }}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer border ${
+                        className={`relative text-left rounded-md border overflow-hidden cursor-pointer transition-all ${
                           active
-                            ? 'bg-sky-500/20 border-sky-500 text-sky-200'
-                            : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                            ? `${accent} ring-1 ring-amber-400/40`
+                            : 'border-slate-700/80 hover:border-slate-500'
                         }`}
                       >
-                        {m.name}
+                        <div
+                          className={`h-10 sm:h-12 bg-gradient-to-br ${themeStyle} relative`}
+                        >
+                          {/* Mini layout hint */}
+                          <div className="absolute inset-0 opacity-30">
+                            <div className="absolute left-1 top-1 bottom-1 w-0.5 bg-blue-400/80" />
+                            <div className="absolute right-1 top-1 bottom-1 w-0.5 bg-rose-400/80" />
+                            <div className="absolute left-1/2 top-1 bottom-1 w-px bg-white/25 -translate-x-1/2" />
+                          </div>
+                          {active && (
+                            <span className="absolute top-0.5 right-0.5 text-[8px] font-bold bg-amber-500 text-black px-1 rounded">
+                              ACTIVE
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-1.5 py-1 bg-[#0c1018]">
+                          <div className="font-display font-bold text-[10px] text-white truncate leading-tight">
+                            {m.name}
+                          </div>
+                          <div className="text-[8px] text-slate-500 truncate leading-tight mt-0.5">
+                            {m.subtitle}
+                          </div>
+                          <div className="flex flex-wrap gap-0.5 mt-0.5">
+                            {tags.map((t) => (
+                              <span
+                                key={t}
+                                className="text-[7px] px-1 py-px rounded bg-slate-800 text-slate-400"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       </button>
                     );
                   })}
@@ -633,22 +686,41 @@ export function RoomLobby({
                 </div>
               </div>
             ) : (
-              <div className="px-2 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] sm:text-[11px] text-slate-300 font-mono-num">
-                <span>
-                  Mode:{' '}
-                  <strong className="text-amber-300">
-                    {room.settings.gameMode === 'elimination' ? 'Eliminasi' : 'Deathmatch'}
-                  </strong>
-                </span>
-                <span>
-                  Map: <strong className="text-sky-300">{currentMap.name}</strong>
-                </span>
-                <span>
-                  {room.settings.gameMode === 'elimination'
-                    ? `${room.settings.roundLimit} Ronde`
-                    : `${room.settings.killLimit} Kill`}{' '}
-                  · {Math.round(room.settings.timeLimitSec / 60)}m
-                </span>
+              <div className="px-2 py-1.5 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] sm:text-[11px] text-slate-300 font-mono-num">
+                  <span>
+                    Mode:{' '}
+                    <strong className="text-amber-300">
+                      {room.settings.gameMode === 'elimination' ? 'Eliminasi' : 'Deathmatch'}
+                    </strong>
+                  </span>
+                  <span>
+                    {room.settings.gameMode === 'elimination'
+                      ? `${room.settings.roundLimit} Ronde`
+                      : `${room.settings.killLimit} Kill`}{' '}
+                    · {Math.round(room.settings.timeLimitSec / 60)}m
+                  </span>
+                </div>
+                {/* Map preview (read-only for non-host) */}
+                <div
+                  className={`rounded-md border border-slate-700 overflow-hidden bg-gradient-to-r ${
+                    currentMap.theme === 'burning_hall'
+                      ? 'from-orange-950/50 to-[#0c1018]'
+                      : currentMap.theme === 'crackdown'
+                        ? 'from-slate-800/60 to-[#0c1018]'
+                        : 'from-amber-950/40 to-[#0c1018]'
+                  }`}
+                >
+                  <div className="px-2 py-1.5 flex items-center gap-2">
+                    <MapIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-display font-bold text-[11px] text-white truncate">
+                        {currentMap.name}
+                      </div>
+                      <div className="text-[9px] text-slate-400 truncate">{currentMap.subtitle}</div>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -662,8 +734,9 @@ export function RoomLobby({
           {/* Map strip */}
           <div className="shrink-0 px-2 py-1 border-t border-slate-700/60 bg-[#0e1320] flex items-center gap-2 text-[10px]">
             <MapIcon className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="text-slate-400 truncate">
+            <span className="text-slate-400 truncate min-w-0">
               <span className="text-sky-300 font-semibold">{currentMap.name}</span>
+              <span className="hidden sm:inline text-slate-500"> — {currentMap.subtitle}</span>
               {' · '}
               {room.settings.gameMode === 'elimination' ? 'Eliminasi' : 'Deathmatch'}
               {offlineMode && (
