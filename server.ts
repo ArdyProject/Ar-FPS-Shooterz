@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import os from 'os';
@@ -7,7 +8,6 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createServer as createViteServer } from 'vite';
 import {
   PRIMARY_WEAPON_IDS,
   WEAPON_SPECS,
@@ -30,7 +30,8 @@ import {
 } from './src/shared/mapData.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const MAX_PER_TEAM = 8;
 /** Mati 1 → 3s, mati 2 → 6s, … mati 10+ → 30s */
 function calcRespawnDelayMs(deaths: number): number {
@@ -45,6 +46,7 @@ interface ConnectedClient {
   ws: WebSocket;
   roomCode: string | null;
   lastFireAt: number;
+  isAlive: boolean;
 }
 
 const clients = new Map<string, ConnectedClient>();
@@ -845,17 +847,30 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.header('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
     next();
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, players: clients.size });
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'ar-fps-shooterz',
+      mode: IS_PRODUCTION ? 'production' : 'development',
+      uptimeSec: Math.round(process.uptime()),
+      rooms: rooms.size,
+      players: clients.size
+    });
   });
 
   app.get('/api/discover', (_req, res) => {
@@ -880,34 +895,39 @@ async function startServer() {
     res.json({ rooms: getRoomSummaries() });
   });
 
-  app.get('/api/download-zip', (_req, res) => {
+  const handleDownloadZip = (_req: express.Request, res: express.Response) => {
     try {
       const zipPath = '/tmp/ar-fps-shooterz-project.zip';
       const pyScript = [
         'import os, zipfile',
         'root = os.getcwd()',
         'out = "/tmp/ar-fps-shooterz-project.zip"',
-        'skip_dirs = {"node_modules", "dist", ".git", ".aistudio"}',
+        'skip_dirs = {"node_modules", "dist", ".git", ".aistudio", "android"}',
         'with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:',
         '  for dp, dirs, files in os.walk(root):',
         '    dirs[:] = [d for d in dirs if d not in skip_dirs]',
         '    for f in files:',
-        '      if f.endswith(".zip"): continue',
+        '      if f.endswith(".zip") or (f.startswith(".env") and f != ".env.example"): continue',
         '      full = os.path.join(dp, f)',
         '      rel = os.path.relpath(full, root)',
         '      zf.write(full, rel)'
       ].join('\n');
       execFileSync('python3', ['-c', pyScript], { cwd: __dirname });
       const buf = fs.readFileSync(zipPath);
+      res.status(200);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="ar-fps-shooterz-project.zip"');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Length', String(buf.length));
-      res.send(buf);
+      res.end(buf);
     } catch {
       res.status(500).json({ error: 'Gagal membuat arsip ZIP' });
     }
-  });
+  };
+
+  app.get('/api/download-zip', handleDownloadZip);
+  app.get('/ar-fps-shooterz-project.zip', handleDownloadZip);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -918,14 +938,20 @@ async function startServer() {
       id,
       ws,
       roomCode: null,
-      lastFireAt: 0
+      lastFireAt: 0,
+      isAlive: true
     };
     clients.set(id, client);
 
     send(ws, { type: 'welcome', playerId: id });
     send(ws, { type: 'room_list', rooms: getRoomSummaries() });
 
+    ws.on('pong', () => {
+      client.isAlive = true;
+    });
+
     ws.on('message', (raw) => {
+      client.isAlive = true;
       try {
         const parsed = JSON.parse(raw.toString()) as ClientMessage;
         handleMessage(client, parsed);
@@ -934,14 +960,33 @@ async function startServer() {
       }
     });
 
+    ws.on('error', () => {
+      // Handled on close
+    });
+
     ws.on('close', () => {
       removePlayerFromRoom(id);
       clients.delete(id);
     });
   });
 
+  // WebSocket keepalive heartbeat (prevents Render / mobile carrier proxies from dropping idle sockets)
+  const heartbeatInterval = setInterval(() => {
+    for (const client of clients.values()) {
+      if (!client.isAlive) {
+        client.ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.ping();
+      }
+    }
+  }, 25_000);
+  server.on('close', () => clearInterval(heartbeatInterval));
+
   // Authoritative 250ms match timer, respawn tick & Elimination round intermission tick
-  setInterval(() => {
+  const matchTickInterval = setInterval(() => {
     const now = Date.now();
     for (const room of rooms.values()) {
       if (room.status !== 'playing') continue;
@@ -1023,7 +1068,8 @@ async function startServer() {
     app.use('/assets', express.static(publicAssetsDir));
   }
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
@@ -1031,46 +1077,80 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const distIndex = path.join(distPath, 'index.html');
+    if (fs.existsSync(distIndex)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(distIndex);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({
+          ok: true,
+          service: 'Ar FPS Shooterz Online Multiplayer Server',
+          wsEndpoint: '/ws',
+          healthEndpoint: '/api/health'
+        });
+      });
+    }
   }
 
-  try {
-    const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-    udp.on('message', (msg, rinfo) => {
-      if (msg.toString().trim() === 'AR_FPS_DISCOVER') {
-        const payload = Buffer.from(
-          JSON.stringify({
-            app: 'Ar FPS Shooterz',
-            hostname: os.hostname(),
-            ips: getLocalIps(),
-            port: PORT,
-            roomCount: rooms.size
-          })
-        );
-        udp.send(payload, rinfo.port, rinfo.address);
-      }
-    });
-    udp.bind(41234, '0.0.0.0', () => {
-      try {
-        udp.setBroadcast(true);
-      } catch {
-        // ignore broadcast flag error
-      }
-    });
-  } catch {
-    // ignore UDP bind error in restricted environments
+  // Optional LAN UDP discovery only in local dev (disabled on cloud Render hosts)
+  if (!IS_PRODUCTION && !process.env.RENDER) {
+    try {
+      const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      udp.on('error', () => {
+        // ignore UDP bind errors in restricted environments
+      });
+      udp.on('message', (msg, rinfo) => {
+        if (msg.toString().trim() === 'AR_FPS_DISCOVER') {
+          const payload = Buffer.from(
+            JSON.stringify({
+              app: 'Ar FPS Shooterz',
+              hostname: os.hostname(),
+              ips: getLocalIps(),
+              port: PORT,
+              roomCount: rooms.size
+            })
+          );
+          udp.send(payload, rinfo.port, rinfo.address);
+        }
+      });
+      udp.bind(41234, '0.0.0.0', () => {
+        try {
+          udp.setBroadcast(true);
+        } catch {
+          // ignore broadcast flag error
+        }
+      });
+    } catch {
+      // ignore UDP bind error in restricted environments
+    }
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    const ips = getLocalIps();
-    console.log(`Ar FPS Shooterz server running on http://0.0.0.0:${PORT}`);
-    if (ips.length > 0) {
-      console.log(`LAN WiFi / Bluetooth URL: http://${ips[0]}:${PORT}`);
+    console.log(`Ar FPS Shooterz server running on http://0.0.0.0:${PORT} (WebSocket: /ws)`);
+    if (!IS_PRODUCTION) {
+      const ips = getLocalIps();
+      if (ips.length > 0) {
+        console.log(`Optional LAN URL: http://${ips[0]}:${PORT}`);
+      }
     }
   });
+
+  const shutdown = () => {
+    clearInterval(heartbeatInterval);
+    clearInterval(matchTickInterval);
+    wss.close(() => {
+      server.close(() => {
+        process.exit(0);
+      });
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer();

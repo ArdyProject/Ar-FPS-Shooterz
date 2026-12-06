@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ar-fps-shooterz
+    runtime: node
+    plan: free
+    buildCommand: npm install --legacy-peer-deps && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production

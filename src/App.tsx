@@ -37,18 +37,15 @@ import { FpsCanvas, type LocalHudSnapshot, type TouchInputState } from './game/F
 import { loadHudLayout, type HudLayoutConfig } from './game/hudLayout';
 import { useWakeLock } from './game/wakeLock';
 import { soundEngine } from './game/audio';
-
-function deriveWsUrl(httpBase: string): string {
-  if (!httpBase) {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/ws`;
-  }
-  const clean = httpBase.replace(/\/+$/, '');
-  if (clean.startsWith('https://')) return clean.replace('https://', 'wss://') + '/ws';
-  if (clean.startsWith('http://')) return clean.replace('http://', 'ws://') + '/ws';
-  if (clean.startsWith('ws://') || clean.startsWith('wss://')) return `${clean}/ws`;
-  return `ws://${clean}/ws`;
-}
+import {
+  SERVER_URL_STORAGE_KEY,
+  checkServerHealth,
+  deriveHttpUrl,
+  deriveWsUrl,
+  getInitialServerUrl,
+  normalizeServerUrl,
+  type ConnectionStatus
+} from './game/serverConfig';
 
 function buildOfflineBots(
   count: number,
@@ -108,8 +105,12 @@ function autoBalanceTeams(players: PlayerState[]): PlayerState[] {
 }
 
 export default function App() {
-  const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('mb_server_url') || '');
+  const [serverUrl, setServerUrl] = useState<string>(() => getInitialServerUrl());
   const [connected, setConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+  const [connectionDetail, setConnectionDetail] = useState<string>('Menghubungkan ke server multiplayer...');
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [localId, setLocalId] = useState('OFFLINE_LOCAL');
   const [offlineMode, setOfflineMode] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
@@ -155,9 +156,20 @@ export default function App() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const localIdRef = useRef<string>('OFFLINE_LOCAL');
+  const roomRef = useRef<RoomState | null>(null);
+  const offlineModeRef = useRef<boolean>(false);
+  const pendingRejoinRef = useRef<{ roomCode: string; playerName: string } | null>(null);
   const prevRoomStatusRef = useRef<string>('none');
   const firstBloodAnnouncedRef = useRef<boolean>(false);
   const botLastFireRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+
+  useEffect(() => {
+    offlineModeRef.current = offlineMode;
+  }, [offlineMode]);
 
   const remoteShotRef = useRef<
     Array<{
@@ -202,7 +214,11 @@ export default function App() {
   }, []);
 
   const fetchNetworkInfo = useCallback((base: string) => {
-    const apiBase = base ? base.replace(/\/+$/, '') : '';
+    const apiBase = deriveHttpUrl(base);
+    if (!apiBase) {
+      setNetworkInfo(null);
+      return;
+    }
     fetch(`${apiBase}/api/network-info`)
       .then((r) => r.json())
       .then((data: NetworkInfo) => setNetworkInfo(data))
@@ -242,7 +258,7 @@ export default function App() {
       // Bomb fitur dihapus — abaikan request slot 3
       if (slot === 3) return { nextRoom: prev, newKills: [] };
 
-      const weaponId: WeaponId = slot === 2 ? 'kukri' : shooter.primaryWeapon;
+      const weaponId = (slot === 2 ? 'kukri' : shooter.primaryWeapon) as WeaponId;
       const spec = WEAPON_SPECS[weaponId];
       const mapId = prev.settings.mapId;
       const victimDamage = new Map<string, { total: number; headshot: boolean }>();
@@ -852,18 +868,61 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     let reconnectTimer = 0;
+    let pingTimer = 0;
+    let attempt = 0;
+    let hadSocketError = false;
+
+    const wsUrl = deriveWsUrl(serverUrl);
+    if (!wsUrl) {
+      setConnected(false);
+      setLatencyMs(null);
+      setConnectionStatus('unconfigured');
+      setConnectionDetail(
+        serverUrl.trim()
+          ? 'Format URL server tidak valid. Gunakan https://your-game-server.onrender.com'
+          : 'Masukkan URL server online (mis. https://your-game-server.onrender.com) untuk bermain via internet.'
+      );
+      return;
+    }
 
     const connect = () => {
       if (!alive) return;
-      const wsUrl = deriveWsUrl(serverUrl);
-      const ws = new WebSocket(wsUrl);
+      hadSocketError = false;
+      setConnectionStatus(attempt > 0 ? 'reconnecting' : 'connecting');
+      setConnectionDetail(
+        attempt > 0
+          ? `Menghubungkan ulang ke server (#${attempt})...`
+          : `Menghubungkan ke ${wsUrl}...`
+      );
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setConnected(false);
+        setConnectionStatus('disconnected');
+        setConnectionDetail('URL WebSocket tidak valid. Periksa alamat server Anda.');
+        return;
+      }
+
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (!alive) return;
+        attempt = 0;
         setConnected(true);
+        setConnectionStatus('connected');
+        setConnectionDetail('Terhubung ke server multiplayer');
         setErrorMsg(null);
         ws.send(JSON.stringify({ type: 'list_rooms' }));
+        ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+
+        window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping', t: Date.now() }));
+          }
+        }, 5000);
       };
 
       ws.onmessage = (evt) => {
@@ -873,6 +932,17 @@ export default function App() {
             case 'welcome':
               localIdRef.current = msg.playerId;
               setLocalId(msg.playerId);
+              if (pendingRejoinRef.current && !offlineModeRef.current) {
+                const { roomCode, playerName } = pendingRejoinRef.current;
+                pendingRejoinRef.current = null;
+                ws.send(JSON.stringify({ type: 'join_room', playerName, roomCode }));
+              } else if (roomRef.current && !offlineModeRef.current) {
+                setRoom(null);
+                prevRoomStatusRef.current = 'none';
+              }
+              break;
+            case 'pong':
+              setLatencyMs(Math.max(1, Date.now() - msg.t));
               break;
             case 'room_list':
               setRooms(msg.rooms);
@@ -902,6 +972,10 @@ export default function App() {
               break;
             case 'error':
               setErrorMsg(msg.message);
+              if (roomRef.current && !offlineModeRef.current && msg.message.includes('tidak ditemukan')) {
+                setRoom(null);
+                prevRoomStatusRef.current = 'none';
+              }
               break;
             case 'player_moved':
               setRoom((prev) => {
@@ -1036,26 +1110,101 @@ export default function App() {
         }
       };
 
+      ws.onerror = () => {
+        hadSocketError = true;
+      };
+
       ws.onclose = () => {
+        window.clearInterval(pingTimer);
         if (!alive) return;
         setConnected(false);
-        reconnectTimer = window.setTimeout(connect, 2500);
+        setLatencyMs(null);
+
+        const activeRoom = roomRef.current;
+        if (activeRoom && !offlineModeRef.current && activeRoom.status !== 'ended') {
+          const me = activeRoom.players.find((p) => p.id === localIdRef.current);
+          if (me) {
+            pendingRejoinRef.current = { roomCode: activeRoom.code, playerName: me.name };
+          }
+        }
+
+        attempt += 1;
+        const delayMs = Math.min(10_000, Math.round(1500 * Math.pow(1.4, Math.min(attempt - 1, 5))));
+        const delaySec = Math.max(1, Math.round(delayMs / 1000));
+        setConnectionStatus('reconnecting');
+
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setConnectionDetail('Internet terputus. Menunggu Wi-Fi atau data seluler aktif kembali...');
+        } else if (serverUrl.includes('onrender.com') && attempt <= 3) {
+          setConnectionDetail(
+            `Server Render mungkin sedang bangun (cold start). Mencoba ulang dalam ${delaySec}s (#${attempt})...`
+          );
+        } else if (hadSocketError) {
+          setConnectionDetail(
+            `Gagal terhubung ke server. Periksa URL atau jaringan, mencoba ulang dalam ${delaySec}s (#${attempt})...`
+          );
+        } else {
+          setConnectionDetail(`Koneksi terputus. Menyambung kembali dalam ${delaySec}s (#${attempt})...`);
+        }
+
+        if (attempt === 1 && serverUrl) {
+          void checkServerHealth(serverUrl, 6000).then((health) => {
+            if (!alive || health.ok) return;
+            if (health.error) {
+              setConnectionDetail(health.error);
+            }
+          });
+        }
+
+        reconnectTimer = window.setTimeout(connect, delayMs);
       };
     };
 
+    const handleOnline = () => {
+      if (!alive) return;
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        window.clearTimeout(reconnectTimer);
+        attempt = 0;
+        connect();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
     connect();
     return () => {
       alive = false;
-      clearTimeout(reconnectTimer);
+      window.removeEventListener('online', handleOnline);
+      window.clearTimeout(reconnectTimer);
+      window.clearInterval(pingTimer);
       wsRef.current?.close();
     };
-  }, [serverUrl]);
+  }, [serverUrl, reconnectNonce]);
 
   const handleChangeServerUrl = (url: string) => {
-    localStorage.setItem('mb_server_url', url);
+    let normalized = '';
+    try {
+      normalized = url.trim() ? normalizeServerUrl(url) : '';
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Format URL server tidak valid.');
+      return;
+    }
+
+    pendingRejoinRef.current = null;
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+    setErrorMsg(null);
     setRoom(null);
     setOfflineMode(false);
-    setServerUrl(url);
+    setServerUrl(normalized);
+    setReconnectNonce((n) => n + 1);
+  };
+
+  const handleReconnectNow = () => {
+    setErrorMsg(null);
+    setReconnectNonce((n) => n + 1);
   };
 
   const handleStartOffline = (playerName: string) => {
@@ -1217,8 +1366,12 @@ export default function App() {
       {!room ? (
         <NetworkEntryScreen
           connected={connected}
+          connectionStatus={connectionStatus}
+          connectionDetail={connectionDetail}
+          latencyMs={latencyMs}
           serverUrl={serverUrl}
           onChangeServerUrl={handleChangeServerUrl}
+          onReconnectNow={handleReconnectNow}
           networkInfo={networkInfo}
           rooms={rooms}
           errorMsg={errorMsg}
@@ -1241,6 +1394,8 @@ export default function App() {
           room={room}
           localId={localId}
           offlineMode={offlineMode}
+          connected={connected}
+          latencyMs={latencyMs}
           networkInfo={networkInfo}
           errorMsg={errorMsg}
           wakeLock={wakeLock}
@@ -1256,6 +1411,7 @@ export default function App() {
           onOpenDevInfo={() => setDevInfoOpen(true)}
           onStartMatch={() => sendMsg({ type: 'start_match' })}
           onLeaveRoom={() => {
+            pendingRejoinRef.current = null;
             if (!offlineMode) sendMsg({ type: 'leave_room' });
             setOfflineMode(false);
             setRoom(null);
@@ -1329,6 +1485,7 @@ export default function App() {
             onQuickSwitchSlot={(slot) => sendMsg({ type: 'switch_slot', slot })}
             onReturnToLobby={() => sendMsg({ type: 'return_to_lobby' })}
             onLeaveRoom={() => {
+              pendingRejoinRef.current = null;
               if (document.pointerLockElement) document.exitPointerLock();
               if (!offlineMode) sendMsg({ type: 'leave_room' });
               setOfflineMode(false);

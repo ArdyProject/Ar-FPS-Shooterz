@@ -4,6 +4,11 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      online_server_url:
+        description: 'Optional Online Server URL (e.g. https://your-game-server.onrender.com)'
+        required: false
+        default: ''
 
 jobs:
   build-android:
@@ -33,7 +38,10 @@ jobs:
           fi
 
       - name: Install dependencies and build web bundle
+        env:
+          VITE_SERVER_URL: ${{ github.event.inputs.online_server_url || vars.ONLINE_SERVER_URL || '' }}
         run: |
+          echo "Building frontend with VITE_SERVER_URL=${VITE_SERVER_URL:-'(configurable at runtime)'}"
           npm install --legacy-peer-deps
           npm run build
 
@@ -45,13 +53,13 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Apply App Icon, Landscape Mode, WiFi/Bluetooth Permissions & Native Discovery Bridge
+      - name: Configure Android App Icon, Landscape Mode & Network Permissions
         run: |
           python3 - << 'EOF'
           import glob, os, shutil, re, textwrap
           import xml.etree.ElementTree as ET
 
-          # 1. Copy public/icon.png ke semua mipmap launcher Android
+          # 1. Copy public/icon.png to Android launcher mipmaps
           icon_src = "public/icon.png"
           if os.path.exists(icon_src):
               for mip_dir in glob.glob("android/app/src/main/res/mipmap-*"):
@@ -60,7 +68,7 @@ jobs:
                       if os.path.exists(dst):
                           shutil.copyfile(icon_src, dst)
 
-          # 2. Tambah permission WiFi LAN Multicast, Bluetooth & Landscape Orientation
+          # 2. Configure Internet, Network State, optional LAN permissions & Landscape Orientation
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               txt = f.read()
@@ -69,13 +77,7 @@ jobs:
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.ACCESS_WIFI_STATE",
-              "android.permission.CHANGE_WIFI_MULTICAST_STATE",
-              "android.permission.BLUETOOTH",
-              "android.permission.BLUETOOTH_ADMIN",
-              "android.permission.BLUETOOTH_CONNECT",
-              "android.permission.BLUETOOTH_SCAN",
-              "android.permission.BLUETOOTH_ADVERTISE",
-              "android.permission.ACCESS_FINE_LOCATION"
+              "android.permission.CHANGE_WIFI_MULTICAST_STATE"
           ]
           perm_xml = "\n".join(
               f'    <uses-permission android:name="{p}" />'
@@ -83,6 +85,9 @@ jobs:
           )
           if perm_xml:
               txt = txt.replace("<application", f"{perm_xml}\n    <application", 1)
+
+          if "usesCleartextTraffic" not in txt:
+              txt = txt.replace("<application ", '<application android:usesCleartextTraffic="true" ', 1)
 
           if "screenOrientation" not in txt:
               txt = re.sub(
@@ -98,16 +103,12 @@ jobs:
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(txt)
 
-          # 3. Suntikkan JavascriptInterface untuk deteksi IP WiFi/Bluetooth PAN & Bluetooth Adapter
+          # 3. Configure MainActivity for fullscreen landscape + keep screen on + optional LAN snapshot
           for java_path in glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True):
               with open(java_path, "r", encoding="utf-8") as jf:
                   jtxt = jf.read()
               if "ArFpsNativeNetwork" not in jtxt:
                   bridge_code = textwrap.dedent('''\
-                      import android.bluetooth.BluetoothAdapter;
-                      import android.bluetooth.BluetoothDevice;
-                      import android.content.Context;
-                      import android.net.wifi.WifiManager;
                       import android.os.Bundle;
                       import android.view.WindowManager;
                       import android.webkit.JavascriptInterface;
@@ -116,18 +117,14 @@ jobs:
                       import java.net.InetAddress;
                       import java.net.NetworkInterface;
                       import java.util.Collections;
-                      import java.util.Set;
                       import org.json.JSONArray;
                       import org.json.JSONObject;
 
                       public class MainActivity extends BridgeActivity {
-                        private WifiManager.MulticastLock multicastLock;
-
                         @Override
                         public void onCreate(Bundle savedInstanceState) {
                           super.onCreate(savedInstanceState);
                           getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                          // Fullscreen immersive — sembunyikan status bar & navigation bar
                           getWindow().getDecorView().setSystemUiVisibility(
                             android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                             | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -137,14 +134,6 @@ jobs:
                             | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                           );
                           getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                          try {
-                            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                            if (wifi != null) {
-                              multicastLock = wifi.createMulticastLock("ArFpsMulticast");
-                              multicastLock.setReferenceCounted(true);
-                              multicastLock.acquire();
-                            }
-                          } catch (Exception ignored) {}
 
                           if (this.bridge != null && this.bridge.getWebView() != null) {
                             this.bridge.getWebView().addJavascriptInterface(new Object() {
@@ -156,8 +145,7 @@ jobs:
                                   for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                                     if (!nif.isUp() || nif.isLoopback()) continue;
                                     String name = nif.getName().toLowerCase();
-                                    String kind = name.contains("bt") || name.contains("bnep") ? "bluetooth"
-                                                : (name.contains("ap") || name.contains("swlan") ? "hotspot" : "wifi");
+                                    String kind = (name.contains("ap") || name.contains("swlan")) ? "hotspot" : "wifi";
                                     for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
                                       if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                                         JSONObject item = new JSONObject();
@@ -169,23 +157,9 @@ jobs:
                                     }
                                   }
                                   out.put("interfaces", ifaceArr);
-
-                                  BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
-                                  out.put("bluetoothSupported", bt != null);
-                                  out.put("bluetoothEnabled", bt != null && bt.isEnabled());
-                                  JSONArray pairedArr = new JSONArray();
-                                  if (bt != null && bt.isEnabled()) {
-                                    Set<BluetoothDevice> bonded = bt.getBondedDevices();
-                                    if (bonded != null) {
-                                      for (BluetoothDevice d : bonded) {
-                                        JSONObject dev = new JSONObject();
-                                        dev.put("name", d.getName() != null ? d.getName() : "Perangkat Bluetooth");
-                                        dev.put("address", d.getAddress());
-                                        pairedArr.put(dev);
-                                      }
-                                    }
-                                  }
-                                  out.put("pairedDevices", pairedArr);
+                                  out.put("bluetoothSupported", false);
+                                  out.put("bluetoothEnabled", false);
+                                  out.put("pairedDevices", new JSONArray());
                                 } catch (Exception ignored) {}
                                 return out.toString();
                               }

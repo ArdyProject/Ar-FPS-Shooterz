@@ -38,6 +38,8 @@ interface RoomLobbyProps {
   room: RoomState;
   localId: string;
   offlineMode: boolean;
+  connected?: boolean;
+  latencyMs?: number | null;
   networkInfo: NetworkInfo | null;
   errorMsg: string | null;
   wakeLock: WakeLockStatus;
@@ -70,7 +72,9 @@ export function RoomLobby({
   room,
   localId,
   offlineMode,
-  networkInfo,
+  connected = true,
+  latencyMs = null,
+  networkInfo: _networkInfo,
   errorMsg,
   wakeLock,
   onClearError,
@@ -271,12 +275,16 @@ export function RoomLobby({
               <span className="text-amber-400 font-bold">#{room.code}</span>
               {offlineMode ? (
                 <span className="text-cyan-400">OFFLINE / BOT</span>
-              ) : networkInfo?.ips?.[0] ? (
-                <span className="hidden sm:inline flex items-center gap-0.5">
-                  <Wifi className="w-2.5 h-2.5 text-emerald-400" />
-                  {networkInfo.ips[0]}:{networkInfo.port}
+              ) : (
+                <span className="inline-flex items-center gap-1">
+                  <Wifi className={`w-2.5 h-2.5 ${connected ? 'text-emerald-400' : 'text-amber-400 animate-pulse'}`} />
+                  <span className={connected ? 'text-emerald-400' : 'text-amber-300'}>
+                    {connected
+                      ? `ONLINE${latencyMs !== null ? ` · ${latencyMs}ms` : ''}`
+                      : 'MENYAMBUNG ULANG...'}
+                  </span>
                 </span>
-              ) : null}
+              )}
             </div>
           </div>
         </div>

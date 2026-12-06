@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ShieldCheck, Wifi, Bluetooth, Sparkles } from 'lucide-react';
+import { ShieldCheck, Globe, Shield, Sparkles } from 'lucide-react';
 
 interface StartupLoadingScreenProps {
   onFinished: () => void;
@@ -8,7 +8,7 @@ interface StartupLoadingScreenProps {
 const LOADING_STEPS = [
   'Memuat Engine 3D & Shader Taktis...',
   'Memeriksa Custom Model .GLB & Audio .WAV...',
-  'Mengaktifkan Pemindai WiFi LAN & Bluetooth PAN...',
+  'Menyiapkan Koneksi Multiplayer Online (WSS)...',
   'Menyiapkan Arena Ar FPS Shooterz...'
 ];
 
@@ -57,10 +57,10 @@ export function StartupLoadingScreen({ onFinished }: StartupLoadingScreenProps) 
         </span>
         <div className="flex items-center gap-3">
           <span className="flex items-center gap-1 text-emerald-400">
-            <Wifi className="w-3.5 h-3.5 animate-pulse" /> WiFi LAN
+            <Globe className="w-3.5 h-3.5 animate-pulse" /> Online WSS
           </span>
           <span className="flex items-center gap-1 text-sky-400">
-            <Bluetooth className="w-3.5 h-3.5 animate-pulse" /> Bluetooth
+            <Shield className="w-3.5 h-3.5" /> Offline Bot
           </span>
           <button
             type="button"
@@ -95,7 +95,7 @@ export function StartupLoadingScreen({ onFinished }: StartupLoadingScreenProps) 
         </h1>
         <p className="text-xs sm:text-sm text-slate-400 mt-1 flex items-center gap-1.5">
           <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          <span>Tactical Multiplayer WiFi LAN · Bluetooth · Custom GLB &amp; Audio Studio</span>
+          <span>Tactical Online Internet Multiplayer · Custom GLB &amp; Audio Studio</span>
         </p>
 
         {/* Moving Spectrum Visualizer */}
