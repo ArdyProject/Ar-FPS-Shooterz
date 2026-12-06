@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import {
+  MAX_HEALTH,
   PRIMARY_WEAPON_IDS,
   WEAPON_SPECS,
+  type BotDifficulty,
   type ClientMessage,
   type KillFeedItem,
   type MapId,
@@ -76,7 +78,7 @@ function buildOfflineBots(
       activeSlot: 1,
       kills: 0,
       deaths: 0,
-      health: 100,
+      health: MAX_HEALTH,
       alive: true,
       x: sp.x,
       y: sp.y,
@@ -126,7 +128,7 @@ export default function App() {
     activeSlot: 1,
     primaryWeapon: 'smg',
     nextPrimaryWeapon: 'smg',
-    health: 100,
+    health: MAX_HEALTH,
     alive: true,
     respawnInSec: 0,
     pointerLocked: false,
@@ -206,7 +208,10 @@ export default function App() {
       const shooter = prev.players.find((p) => p.id === shooterId);
       if (!shooter || !shooter.alive) return { nextRoom: prev, newKills: [] };
 
-      const weaponId: WeaponId = slot === 2 ? 'kukri' : slot === 3 ? 'bomb' : shooter.primaryWeapon;
+      // Bomb fitur dihapus — abaikan request slot 3
+      if (slot === 3) return { nextRoom: prev, newKills: [] };
+
+      const weaponId: WeaponId = slot === 2 ? 'kukri' : shooter.primaryWeapon;
       const spec = WEAPON_SPECS[weaponId];
       const mapId = prev.settings.mapId;
       const victimDamage = new Map<string, { total: number; headshot: boolean }>();
@@ -219,7 +224,7 @@ export default function App() {
 
       let sawOutOfRange = false;
 
-      // —— EXPLOSIVE BOMB AOE ——
+      // —— EXPLOSIVE BOMB AOE (DISABLED) ——
       if (weaponId === 'bomb') {
         const dir = rays[0] ?? [0, 0, -1];
         const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
@@ -347,7 +352,7 @@ export default function App() {
         victim.health = Math.max(0, victim.health - info.total);
 
         if (vid === localIdRef.current) {
-          localDamageFlashRef.current = 0.8;
+          localDamageFlashRef.current = 1.0;
           soundEngine.playDamageTaken();
         }
 
@@ -466,7 +471,7 @@ export default function App() {
               return {
                 ...p,
                 alive: true,
-                health: 100,
+                health: MAX_HEALTH,
                 respawnAt: null,
                 primaryWeapon: p.nextPrimaryWeapon,
                 activeSlot: 1 as 1 | 2 | 3,
@@ -525,7 +530,7 @@ export default function App() {
             return {
               ...p,
               alive: true,
-              health: 100,
+              health: MAX_HEALTH,
               respawnAt: null,
               primaryWeapon: p.nextPrimaryWeapon,
               activeSlot: 1 as 1 | 2 | 3,
@@ -538,6 +543,8 @@ export default function App() {
           }
           return { ...p };
         });
+
+        const isJago = (prev.settings.botDifficulty ?? 'normal') === 'jago';
 
         for (const bot of nextPlayers) {
           if (!bot.isBot || !bot.alive) continue;
@@ -567,7 +574,8 @@ export default function App() {
           const desiredYaw = Math.atan2(-nx, -nz);
           bot.yaw = desiredYaw;
 
-          const moveSpeed = 0.36; // per 120ms tick (~3m/s)
+          // Bot Jago bergerak sedikit lebih cepat & agresif
+          const moveSpeed = isJago ? 0.42 : 0.36;
           const strafeSign = (Number(bot.id.replace('BOT_', '')) % 2 === 0 ? 1 : -1) * Math.sin(now * 0.002);
           const stepX =
             dist > 5.5 ? nx * moveSpeed + -nz * strafeSign * 0.14 : -nz * strafeSign * moveSpeed;
@@ -595,11 +603,16 @@ export default function App() {
           const wallDist = raycastMapDistance(eyeOrigin[0], eyeOrigin[1], eyeOrigin[2], nx, 0, nz, dist, mapId);
           const spec = WEAPON_SPECS[bot.primaryWeapon];
           const lastFire = botLastFireRef.current[bot.id] || 0;
-          if (wallDist >= dist - 0.8 && dist <= spec.range && now - lastFire >= Math.max(700, spec.fireRateMs * 3.2)) {
+          // Bot Jago: fire lebih cepat + akurasi jauh lebih baik
+          const fireCooldown = isJago
+            ? Math.max(280, spec.fireRateMs * 1.35)
+            : Math.max(700, spec.fireRateMs * 3.2);
+          if (wallDist >= dist - 0.8 && dist <= spec.range && now - lastFire >= fireCooldown) {
             botLastFireRef.current[bot.id] = now;
-            const inaccuracy = 0.095;
+            const inaccuracy = isJago ? 0.028 : 0.095;
+            const aimY = isJago && Math.random() < 0.35 ? -0.08 : (Math.random() - 0.5) * 0.06; // kadang aim kepala
             const rdx = nx + (Math.random() - 0.5) * inaccuracy;
-            const rdy = (Math.random() - 0.5) * 0.06;
+            const rdy = aimY;
             const rdz = nz + (Math.random() - 0.5) * inaccuracy;
             pendingShots.push({ botId: bot.id, origin: eyeOrigin, ray: [rdx, rdy, rdz] });
           }
@@ -659,6 +672,7 @@ export default function App() {
               };
             case 'update_settings': {
               const botCount = prev.settings.botCount;
+              const botDifficulty = prev.settings.botDifficulty ?? 'normal';
               const bots = buildOfflineBots(botCount, msg.mapId, me.team);
               return {
                 ...prev,
@@ -668,7 +682,8 @@ export default function App() {
                   killLimit: msg.killLimit,
                   roundLimit: msg.roundLimit,
                   timeLimitSec: msg.timeLimitSec,
-                  botCount
+                  botCount,
+                  botDifficulty
                 },
                 players: [me, ...bots]
               };
@@ -687,7 +702,9 @@ export default function App() {
             case 'switch_slot':
               return {
                 ...prev,
-                players: prev.players.map((p) => (p.id === me.id ? { ...p, activeSlot: msg.slot } : p))
+                players: prev.players.map((p) =>
+                  p.id === me.id ? { ...p, activeSlot: (msg.slot === 3 ? 1 : msg.slot) as 1 | 2 | 3 } : p
+                )
               };
             case 'player_move':
               return {
@@ -738,7 +755,7 @@ export default function App() {
                     ...p,
                     ready: true,
                     alive: true,
-                    health: 100,
+                    health: MAX_HEALTH,
                     kills: 0,
                     deaths: 0,
                     respawnAt: null,
@@ -877,7 +894,7 @@ export default function App() {
               break;
             case 'player_damaged':
               if (msg.victimId === localIdRef.current) {
-                localDamageFlashRef.current = 0.85;
+                localDamageFlashRef.current = 1.05;
                 soundEngine.playDamageTaken();
               }
               setRoom((prev) => {
@@ -998,7 +1015,8 @@ export default function App() {
         killLimit: 20,
         roundLimit: 5,
         timeLimitSec: 300,
-        botCount: 2
+        botCount: 2,
+        botDifficulty: 'normal'
       },
       teamScores: { left: 0, right: 0 },
       currentRound: 1,
@@ -1021,7 +1039,7 @@ export default function App() {
           activeSlot: 1,
           kills: 0,
           deaths: 0,
-          health: 100,
+          health: MAX_HEALTH,
           alive: true,
           x: sp.x,
           y: sp.y,
@@ -1045,6 +1063,7 @@ export default function App() {
     roundLimit: number;
     timeLimitSec: number;
     botCount?: number;
+    botDifficulty?: BotDifficulty;
   }) => {
     if (offlineMode) {
       setRoom((prev) => {
@@ -1052,6 +1071,7 @@ export default function App() {
         const me = prev.players.find((p) => p.id === localIdRef.current);
         if (!me) return prev;
         const nextBots = settings.botCount ?? prev.settings.botCount;
+        const nextDiff = settings.botDifficulty ?? prev.settings.botDifficulty ?? 'normal';
         const bots = buildOfflineBots(nextBots, settings.mapId, me.team);
         return {
           ...prev,
@@ -1061,7 +1081,8 @@ export default function App() {
             killLimit: settings.killLimit,
             roundLimit: settings.roundLimit,
             timeLimitSec: settings.timeLimitSec,
-            botCount: nextBots
+            botCount: nextBots,
+            botDifficulty: nextDiff
           },
           players: [me, ...bots]
         };

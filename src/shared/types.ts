@@ -1,6 +1,10 @@
 export type TeamId = 'left' | 'right';
 export type MapId = 'mansion' | 'burning_hall' | 'crackdown';
 export type GameMode = 'deathmatch' | 'elimination';
+export type BotDifficulty = 'normal' | 'jago';
+
+/** Base player health — higher = lebih tahan tembakan */
+export const MAX_HEALTH = 160;
 
 export type PrimaryWeaponId =
   | 'shotgun'
@@ -271,7 +275,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     moveSpeedMult: 1.0,
     recoilKick: 0.01,
     isAutomatic: false,
-    description: 'Slot 3 — lempar granat ledak. Radius ~9.5m, damage tinggi di pusat ledakan. Cooldown 2.8s.'
+    description: 'DISABLED — fitur bomb dihapus karena mengganggu gameplay.'
   }
 };
 
@@ -282,6 +286,7 @@ export interface RoomSettings {
   roundLimit: number;
   timeLimitSec: number;
   botCount: number; // Used in Offline / Solo Practice
+  botDifficulty?: BotDifficulty; // normal | jago (lebih akurat & agresif)
 }
 
 export interface PlayerState {

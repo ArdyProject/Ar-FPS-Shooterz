@@ -14,6 +14,7 @@ import {
   VolumeX
 } from 'lucide-react';
 import {
+  MAX_HEALTH,
   PRIMARY_WEAPON_IDS,
   WEAPON_SPECS,
   type KillFeedItem,
@@ -204,12 +205,13 @@ export function GameHud({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden select-none touch-none">
-      {/* Damage Vignette */}
+      {/* Damage Vignette — flash merah lebih kuat saat kena tembak */}
       {hud.damageFlash > 0.02 && (
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
-            boxShadow: `inset 0 0 110px rgba(220, 38, 38, ${Math.min(0.75, hud.damageFlash)})`
+            background: `radial-gradient(ellipse at center, transparent 35%, rgba(185, 28, 28, ${Math.min(0.55, hud.damageFlash * 0.7)}) 100%)`,
+            boxShadow: `inset 0 0 140px rgba(220, 38, 38, ${Math.min(0.85, hud.damageFlash)})`
           }}
         />
       )}
@@ -474,9 +476,13 @@ export function GameHud({
         <div className="w-full h-1.5 rounded bg-slate-800 overflow-hidden">
           <div
             className={`h-full transition-all duration-150 ${
-              hud.health > 50 ? 'bg-emerald-500' : hud.health > 25 ? 'bg-amber-500' : 'bg-rose-500'
+              hud.health > MAX_HEALTH * 0.5
+                ? 'bg-emerald-500'
+                : hud.health > MAX_HEALTH * 0.25
+                  ? 'bg-amber-500'
+                  : 'bg-rose-500'
             }`}
-            style={{ width: `${Math.max(0, Math.min(100, hud.health))}%` }}
+            style={{ width: `${Math.max(0, Math.min(100, (hud.health / MAX_HEALTH) * 100))}%` }}
           />
         </div>
       </div>
@@ -521,22 +527,6 @@ export function GameHud({
               <span>Amok Kukri</span>
             </div>
             <div className="font-mono-num text-[10px] sm:text-[11px] text-slate-300 mt-0.5">Melee 2.7m</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onQuickSwitchSlot(3)}
-            className={`px-2.5 sm:px-3 py-1 sm:py-1.5 rounded border text-left transition-colors cursor-pointer ${
-              hud.activeSlot === 3
-                ? 'bg-[#0b0d11]/95 border-orange-500 text-white'
-                : 'bg-[#0b0d11]/80 border-slate-800 text-slate-400'
-            }`}
-          >
-            <div className="flex items-center gap-1 text-[10px] font-mono-num">
-              <span className="text-orange-400 font-bold">[3]</span>
-              <span>BOMB</span>
-            </div>
-            <div className="font-mono-num text-[10px] sm:text-[11px] text-slate-300 mt-0.5">AOE 9.5m</div>
           </button>
         </div>
         <div className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num">
@@ -666,9 +656,7 @@ export function GameHud({
             type="button"
             style={ctrlStyle('switchSlot')}
             onTouchStart={() => {
-              onQuickSwitchSlot(
-                hud.activeSlot === 1 ? 2 : hud.activeSlot === 2 ? 3 : 1
-              );
+              onQuickSwitchSlot(hud.activeSlot === 1 ? 2 : 1);
             }}
             className="pointer-events-auto absolute w-13 h-13 rounded-full bg-emerald-700/75 border border-emerald-400/60 text-[11px] font-bold text-white"
           >
@@ -730,7 +718,7 @@ export function GameHud({
           >
             <Crosshair className="w-6 h-6" />
             <span>
-              {hud.activeSlot === 2 ? 'TEBAS' : hud.activeSlot === 3 ? 'LEMPAR' : 'TEMBAK'}
+              {hud.activeSlot === 2 ? 'TEBAS' : 'TEMBAK'}
             </span>
           </button>
         </>

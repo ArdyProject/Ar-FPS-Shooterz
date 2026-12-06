@@ -156,7 +156,7 @@ function spawnAllPlayersForRound(room: RoomState, resetKills = false): void {
       p.kills = 0;
       p.deaths = 0;
     }
-    p.health = 100;
+    p.health = 160;
     p.alive = true;
     p.respawnAt = null;
     p.primaryWeapon = p.nextPrimaryWeapon;
@@ -265,7 +265,7 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
         activeSlot: 1,
         kills: 0,
         deaths: 0,
-        health: 100,
+        health: 160,
         alive: true,
         x: spawn.x,
         y: spawn.y,
@@ -344,7 +344,7 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
         activeSlot: 1,
         kills: 0,
         deaths: 0,
-        health: 100,
+        health: 160,
         alive: room.settings.gameMode === 'elimination' ? room.status === 'lobby' : true,
         x: spawn.x,
         y: spawn.y,
@@ -537,7 +537,7 @@ function handleMessage(client: ConnectedClient, msg: ClientMessage): void {
       room.lastRoundWinner = null;
       for (const p of room.players) {
         p.ready = false;
-        p.health = 100;
+        p.health = 160;
         p.alive = true;
         p.respawnAt = null;
         p.kills = 0;
@@ -933,7 +933,7 @@ async function startServer() {
           if (!p.alive && p.respawnAt && now >= p.respawnAt) {
             const sp = pickSpawnForTeam(room, p.team, Math.floor(Math.random() * 8));
             p.alive = true;
-            p.health = 100;
+            p.health = 160;
             p.respawnAt = null;
             p.primaryWeapon = p.nextPrimaryWeapon;
             p.activeSlot = 1;

@@ -297,6 +297,8 @@ export function FpsCanvas({
     };
 
     const switchSlotLocal = (nextSlot: 1 | 2 | 3) => {
+      // Bomb (slot 3) sudah dihapus — paksa ke primary jika ada yang coba pakai
+      if (nextSlot === 3) nextSlot = 1;
       if (localState.activeSlot === nextSlot) return;
       localState.activeSlot = nextSlot;
       localState.isReloading = false;
@@ -326,10 +328,10 @@ export function FpsCanvas({
       } else if (e.code === 'Digit2') {
         switchSlotLocal(2);
       } else if (e.code === 'Digit3') {
-        switchSlotLocal(3);
+        // Fitur bomb dihapus — abaikan
       } else if (e.code === 'KeyQ') {
-        // Cycle 1 → 2 → 3 → 1
-        const next = (localState.activeSlot === 1 ? 2 : localState.activeSlot === 2 ? 3 : 1) as 1 | 2 | 3;
+        // Cycle hanya 1 ↔ 2
+        const next = (localState.activeSlot === 1 ? 2 : 1) as 1 | 2;
         switchSlotLocal(next);
       } else if (e.code === 'KeyR') {
         triggerReload();
@@ -949,7 +951,7 @@ export function FpsCanvas({
         }
       }
 
-      localDamageFlashRef.current = Math.max(0, localDamageFlashRef.current - dt * 2.4);
+      localDamageFlashRef.current = Math.max(0, localDamageFlashRef.current - dt * 1.9);
       if (localState.rangeWarnTimer > 0) {
         localState.rangeWarnTimer = Math.max(0, localState.rangeWarnTimer - dt);
         if (localState.rangeWarnTimer === 0) {
@@ -974,7 +976,7 @@ export function FpsCanvas({
           activeSlot: localState.activeSlot,
           primaryWeapon: localState.primaryWeapon,
           nextPrimaryWeapon: me?.nextPrimaryWeapon ?? localState.primaryWeapon,
-          health: me?.health ?? 100,
+          health: me?.health ?? 160,
           alive: localState.alive,
           respawnInSec,
           pointerLocked,

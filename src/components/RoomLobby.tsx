@@ -51,6 +51,7 @@ interface RoomLobbyProps {
     roundLimit: number;
     timeLimitSec: number;
     botCount?: number;
+    botDifficulty?: 'normal' | 'jago';
   }) => void;
   onSelectPrimary: (weapon: PrimaryWeaponId) => void;
   onOpenHudSettings: () => void;
@@ -100,6 +101,9 @@ export function RoomLobby({
     String(Math.round(room.settings.timeLimitSec / 60))
   );
   const [botCountInput, setBotCountInput] = useState(String(room.settings.botCount ?? 2));
+  const [botDifficulty, setBotDifficulty] = useState<'normal' | 'jago'>(
+    room.settings.botDifficulty ?? 'normal'
+  );
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const unreadyPlayers = room.players.filter((p) => !p.isBot && !p.ready);
@@ -110,7 +114,8 @@ export function RoomLobby({
   const commitSettings = (
     nextMode: GameMode = gameMode,
     nextMap: MapId = mapId,
-    nextBots: number = Number(botCountInput)
+    nextBots: number = Number(botCountInput),
+    nextDiff: 'normal' | 'jago' = botDifficulty
   ) => {
     const kl = Number(killInput);
     const rl = Number(roundInput);
@@ -135,7 +140,8 @@ export function RoomLobby({
       killLimit: kl,
       roundLimit: rl,
       timeLimitSec: tm * 60,
-      botCount: nextBots
+      botCount: nextBots,
+      botDifficulty: nextDiff
     });
   };
 
@@ -546,24 +552,43 @@ export function RoomLobby({
                       </label>
 
                       {offlineMode && (
-                        <label className="flex items-center gap-1 text-[10px] sm:text-[11px] text-cyan-300">
-                          <Bot className="w-3 h-3" />
-                          <span>Bot:</span>
-                          <select
-                            value={botCountInput}
-                            onChange={(e) => {
-                              setBotCountInput(e.target.value);
-                              commitSettings(gameMode, mapId, Number(e.target.value));
-                            }}
-                            className="px-1 py-0.5 rounded bg-[#0b0d11] border border-slate-700 font-mono-num text-white"
-                          >
-                            <option value="0">0 (Solo)</option>
-                            <option value="1">1 Musuh</option>
-                            <option value="2">2 (1v1+)</option>
-                            <option value="4">4 Bot</option>
-                            <option value="6">6 Bot</option>
-                          </select>
-                        </label>
+                        <>
+                          <label className="flex items-center gap-1 text-[10px] sm:text-[11px] text-cyan-300">
+                            <Bot className="w-3 h-3" />
+                            <span>Bot:</span>
+                            <select
+                              value={botCountInput}
+                              onChange={(e) => {
+                                setBotCountInput(e.target.value);
+                                commitSettings(gameMode, mapId, Number(e.target.value), botDifficulty);
+                              }}
+                              className="px-1 py-0.5 rounded bg-[#0b0d11] border border-slate-700 font-mono-num text-white"
+                            >
+                              <option value="0">0 (Solo)</option>
+                              <option value="1">1 Musuh</option>
+                              <option value="2">2 (1v1+)</option>
+                              <option value="4">4 Bot</option>
+                              <option value="6">6 Bot</option>
+                              <option value="8">8 Bot</option>
+                              <option value="14">14 Bot (8v8)</option>
+                            </select>
+                          </label>
+                          <label className="flex items-center gap-1 text-[10px] sm:text-[11px] text-rose-300">
+                            <span>Skill:</span>
+                            <select
+                              value={botDifficulty}
+                              onChange={(e) => {
+                                const d = e.target.value as 'normal' | 'jago';
+                                setBotDifficulty(d);
+                                commitSettings(gameMode, mapId, Number(botCountInput), d);
+                              }}
+                              className="px-1 py-0.5 rounded bg-[#0b0d11] border border-slate-700 font-mono-num text-white"
+                            >
+                              <option value="normal">Normal</option>
+                              <option value="jago">Bot Jago</option>
+                            </select>
+                          </label>
+                        </>
                       )}
 
                       <button
